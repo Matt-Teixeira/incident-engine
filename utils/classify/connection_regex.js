@@ -22,7 +22,41 @@ function extractConnectionError(text, regexes) {
   return null;
 }
 
+// MMB OFFLINE SEMANTICS: "offline" means we could not reach or get into the
+// box. connection_error alone is the RETRY signal (would a tunnel reset help?),
+// and auth / host-key failures deliberately say no - but the box is still
+// unreachable to us. offline_alert routes on conn_err, so these must carry
+// conn_err: true or they advance capture_datetime and the box looks online.
+// File-level errors (missing / partial) are NOT offline: the box answered.
+function isAccessFailure(entry) {
+  if (!entry) return false;
+  return (
+    entry.connection_error ||
+    entry.error_type === "key" ||
+    entry.error_type === "credentials"
+  );
+}
+
 const connection_regexes = [
+  // -- Exec timeout (app-written, not child output) --
+  // Matches ONLY the prefix util/log_shapes.js timeoutShape() puts at the start
+  // of err_msg / note.message when an exec wrapper's child timed out (exit 124
+  // or Node SIGKILL). No equipment ever prints it, so in-app classification of
+  // raw stdout/stderr is unaffected; it exists for log readers (incident-engine
+  // syncs this file verbatim). FIRST so it beats the earlier, unrelated error a
+  // timed-out lftp leaves behind (e.g. "mget: Access failed: No such file").
+  // Flags mirror the exec wrappers' own hanging_exec online-queue record
+  // (conn_err: true -> offline_alert keeps capture_datetime, system reads offline).
+  {
+    connection_error: true,
+    extraction_error: false,
+    error_type: "connection",
+    error_category: "hanging_exec",
+    message: "exec timed out",
+    manual_intervention: false,
+    successful_acquisition: false,
+    re: /^TIMED OUT \((?:exit 124|SIGKILL), /m
+  },
   // -- Connectivity (network layer) --
   {
     connection_error: true,
@@ -160,24 +194,55 @@ const connection_regexes = [
     successful_acquisition: false,
     re: /remote host identification has changed/i
   },
+  // Host key NOT in known_hosts under strict checking. Sibling of
+  // host_key_changed, which must stay ABOVE this entry: OpenSSH's
+  // identification-has-changed banner also ends with "Host key verification
+  // failed.", and the changed-key signal is the more specific root cause.
+  // Classified as a key-layer ROOT CAUSE (connection_error: false) so the job
+  // skips the tunnel-reset retry cycle - a VPN reset cannot create trust.
+  // Fix: verify/import the host key (doc 2.1, SHARED SSH BUNDLE -> incremental
+  // import; observed 2026-08-19 as ~1,000/day misclassified connection_reset).
   {
     connection_error: false,
     extraction_error: true,
     error_type: "key",
-    error_category: "host_key_new",
-    // Container's ssh has lax StrictHostKeyChecking and silently auto-accepts
-    // new host keys. A "Permanently added" warning with a non-zero exit is a
-    // signal that the host's key changed - admin should verify the fingerprint
-    // against the real host (it may indicate a legitimate reinstall, or a real
-    // MITM / identification-has-changed scenario the container masked away).
-    message: "host key changed - container auto-accepted new key, verify fingerprint",
+    error_category: "host_key_unknown",
+    message: "host key not in known_hosts (strict checking) - verify/import the host key",
     manual_intervention: true,
     successful_acquisition: false,
-    // NOTE: the former "|Error:\sCommand failed" branch was removed - it matched
-    // every execFile rejection (Node wraps shell failures as "Command failed: ...")
-    // and produced false-positive "key" classifications on unrelated errors.
-    re: /Warning:\sPermanently\sadded\s'\d+\.\d+\.\d+\.\d+'.+to\sthe\slist\sof\sknown\shosts/
+    re: /No \S+ host key is known for|Host key verification failed|sshpass: host public key is unknown/i
   },
+  // Same root cause as host_key_unknown, seen from the INTERACTIVE side: ssh
+  // was given no StrictHostKeyChecking setting, fell back to =ask, and is
+  // sitting at "Are you sure you want to continue connecting?" -- a prompt
+  // nothing will ever answer. It reaches the log via STDOUT (expect routes the
+  // child's pty output there), so stderr-only reasoning never saw it. Same
+  // category on purpose: same fix action (verify/import the key and use
+  // -F /opt/resources/ssh/config); the message keeps the variant visible.
+  // Found 2026-09-02 (BUG-022): SME16377 sat at this prompt on every run,
+  // timed out, exited 0, and was recorded as a successful acquisition.
+  {
+    connection_error: false,
+    extraction_error: true,
+    error_type: "key",
+    error_category: "host_key_unknown",
+    message: "ssh waiting at the unknown-host-key prompt (StrictHostKeyChecking=ask) - verify/import the host key and use -F /opt/resources/ssh/config",
+    manual_intervention: true,
+    successful_acquisition: false,
+    re: /authenticity of host .+ can't be established|Are you sure you want to continue connecting/i
+  },
+  // REMOVED 2026-09-04 (BUG-023): the former "host_key_new" entry matched
+  // `Warning: Permanently added '<ip>' ... to the list of known hosts` and
+  // treated it as a ROOT CAUSE. Under the read-only ssh bundle an accept-new
+  // script can never persist a key, so that warning appears on EVERY run of
+  // those scripts -- it is noise, not a signal -- and because regex
+  // classification runs before the exit-code checks, it swallowed
+  // wrong-password (sshpass exit 5), timeout (124) and generic ssh (255)
+  // failures alike, all labeled "verify fingerprint". A genuinely CHANGED key
+  // is already caught above by host_key_changed (ssh refuses with the
+  // identification-changed banner), so nothing true was lost. Do not re-add
+  // a pattern for that warning; let the real cause -- or the timeout branch
+  // -- classify the run.
   {
     connection_error: false,
     extraction_error: true,
@@ -196,7 +261,9 @@ const connection_regexes = [
     message: "update credentials",
     manual_intervention: true,
     successful_acquisition: false,
-    re: /Login failed|Login incorrect/i
+    // "sshpass: incorrect password" is emitted by the sshpass scripts themselves
+    // (BUG-023): sshpass exits 5 silently, so the script translates the code.
+    re: /Login failed|Login incorrect|sshpass: incorrect password/i
   },
   {
     connection_error: false,
@@ -352,4 +419,4 @@ const connection_regexes = [
   }
 ];
 
-module.exports = { extractConnectionError, connection_regexes };
+module.exports = { extractConnectionError, isAccessFailure, connection_regexes };

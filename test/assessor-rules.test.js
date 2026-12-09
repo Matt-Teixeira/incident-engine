@@ -34,9 +34,10 @@ const dossier = (over = {}) => ({
   ...over,
 });
 
-// The caller-set categories: not in connection_regexes (classify() returns
-// 'unknown' when nothing matched; 'hanging_exec' is set on exec timeout).
-const CALLER_SET = ["unknown", "hanging_exec"];
+// The caller-set category: not in connection_regexes (classify() returns
+// 'unknown' when nothing matched). hanging_exec left this list in Phase 7 — it
+// is a production entry now (data_acquisition d8dc0ad).
+const CALLER_SET = ["unknown"];
 const ALL_CATEGORIES = [...Object.keys(TAXONOMY), ...CALLER_SET];
 
 test("assessor: shape and universal invariants", async (t) => {
@@ -72,18 +73,21 @@ test("assessor: shape and universal invariants", async (t) => {
     }
   });
 
-  await t.test("the layered taxonomy: 20 production + 9 engine, zero slug collisions", () => {
+  await t.test("the layered taxonomy: 21 production + 9 engine, zero slug collisions", () => {
     // Pins the counts the docs state, so a taxonomy change forces the docs to
     // be revisited instead of drifting silently (the '19 categories' lesson).
     const prod = new Set(connection_regexes.map((r) => r.error_category));
     const eng = new Set(engine_regexes.map((r) => r.error_category));
-    assert.equal(prod.size, 20, "production mirror category count changed — re-sync the docs");
+    assert.equal(prod.size, 21, "production mirror category count changed — re-sync the docs");
     assert.equal(eng.size, 9, "engine layer category count changed — update the docs + this pin");
     for (const slug of eng) {
       assert.ok(!prod.has(slug), `engine slug '${slug}' collides with the production vocabulary`);
     }
-    assert.equal(Object.keys(TAXONOMY).length, 29);
+    assert.equal(Object.keys(TAXONOMY).length, 30);
     assert.equal(ALL_CATEGORIES.length, 31);
+    // Caller-set and table categories must never overlap (hanging_exec moved
+    // from one to the other in Phase 7; it must not be in both).
+    for (const c of CALLER_SET) assert.ok(!(c in TAXONOMY), `${c} is caller-set AND in the taxonomy`);
   });
 
   await t.test("TAXONOMY mirrors BOTH regex tables exactly", () => {
@@ -289,8 +293,9 @@ test("assessor: transport blast-radius escalation", async (t) => {
       !TAXONOMY[c].successful_acquisition
   );
 
-  await t.test("all 10 connection-family categories escalate (not just the prompt's four)", () => {
-    assert.equal(transportCats.length, 10);
+  await t.test("all 11 connection-family categories escalate (not just the prompt's four)", () => {
+    assert.equal(transportCats.length, 11);
+    assert.ok(transportCats.includes("hanging_exec"), "hanging_exec (Phase 7) resolves via the transport rule");
     // The prompt named only these four; the other six are the same kind of fault
     // and would have fallen to the default under a hand-listed rule.
     for (const named of ["host_unreachable", "connection_timeout", "connection_reset", "rsync_io_timeout"]) {
@@ -370,16 +375,72 @@ test("assessor: file-family and documented defaults", async (t) => {
     assert.equal(warn.confidence, 0.6);
   });
 
-  await t.test("hanging_exec resolves explicitly, not via the default", async () => {
+  await t.test("hanging_exec (a production entry since Phase 7) resolves via the transport rule", async () => {
     const err = await assess(dossier({ category: "hanging_exec", type: "ERROR" }));
-    assert.equal(err.severity, SEVERITY.MEDIUM);
-    assert.equal(err.confidence, 0.5);
-    assert.ok(err.reasons.some((r) => r.includes("exec timeout")));
-    // Review (MEDIUM): a command that blew its timeout did not complete, whatever
-    // the producer labeled it — WARN lowers confidence, not severity.
+    assert.equal(err.severity, SEVERITY.MEDIUM, "localized timeout → medium");
+    assert.equal(err.confidence, 0.8);
+    assert.ok(err.reasons.some((r) => r.includes("exec timeout")), "says what happened");
+    assert.equal(err.recommendedAction, "Investigate the hung command on this host; confirm the exec timeout is appropriate.");
+    // WARN lowers confidence, not severity (review, MEDIUM — unchanged policy).
     const warn = await assess(dossier({ category: "hanging_exec", type: "WARN" }));
     assert.equal(warn.severity, SEVERITY.MEDIUM);
-    assert.equal(warn.confidence, 0.4);
+    assert.equal(warn.confidence, 0.6);
+    // The one behavioural change vs. the retired R2: a fleet-wide hang is high.
+    const wide = await assess(dossier({ category: "hanging_exec", type: "WARN", entity_count: BLAST_RADIUS_ENTITIES }));
+    assert.equal(wide.severity, SEVERITY.HIGH);
+  });
+
+  await t.test("hanging_exec END TO END: producer timeout text → classify → classifier-sourced assess", async () => {
+    const { classifyEvent } = require("../domain/classify");
+    const ev = {
+      type: "WARN",
+      func: "exec_hhm_data_grab",
+      err_msg: "TIMED OUT (exit 124, inner `timeout 240` in ge_ct_22_1.sh): Command failed: ...\nmget: Access failed: No such file (x.csv)",
+      note: { message: "TIMED OUT (exit 124, inner `timeout 240` in ge_ct_22_1.sh)", timed_out: true },
+    };
+    const cls = classifyEvent(ev);
+    assert.equal(cls.error_category, "hanging_exec", "must beat the file_missing_partial the timed-out lftp left behind");
+    assert.equal(cls.error_type, "connection");
+    for (const prefix of ["TIMED OUT (exit 124, outer timeout 840s)", "TIMED OUT (SIGKILL, node execFile backstop 870000ms)"]) {
+      assert.equal(classifyEvent({ note: { message: prefix } }).error_category, "hanging_exec", prefix);
+    }
+    const res = await assess(
+      dossier({ category: cls.error_category, category_source: "classifier", type: ev.type })
+    );
+    assert.equal(res.category, "hanging_exec");
+    assert.equal(res.severity, SEVERITY.MEDIUM);
+    // R0 still rejects an ORACLE-sourced hanging_exec (live: 1 such row) — not evidence.
+    const oracle = await assess(dossier({ category: "hanging_exec", category_source: "oracle", type: "WARN" }));
+    assert.equal(oracle.category, "unknown");
+  });
+
+  await t.test("RETIRED categories (host_key_new) are assessed as unknown and say why", async () => {
+    const { RETIRED } = require("../domain/assessor/rules");
+    assert.ok("host_key_new" in RETIRED);
+    for (const c of Object.keys(RETIRED)) {
+      assert.ok(!(c in TAXONOMY), `retired '${c}' is back in the live taxonomy — drop it from RETIRED`);
+    }
+    for (const type of [EVENT_TYPE.WARN, EVENT_TYPE.ERROR]) {
+      const res = await assess(dossier({ category: "host_key_new", category_source: "classifier", type }));
+      assert.equal(res.category, "unknown");
+      assert.equal(res.severity, SEVERITY.MEDIUM);
+      assert.equal(res.confidence, 0.3);
+      assert.ok(res.reasons.some((r) => r.includes("host_key_new") && r.includes("retired")));
+      assert.ok(!res.reasons.some((r) => r.includes("both missed")), "must not claim no pattern ever matched");
+    }
+  });
+
+  await t.test("every live taxonomy category has its OWN action, never the generic one", async () => {
+    // A synced-in category with no ACTIONS entry would silently get "add an
+    // assessor rule" (host_key_unknown would have, on this re-sync).
+    for (const category of Object.keys(TAXONOMY)) {
+      const res = await assess(dossier({ category, type: "ERROR" }));
+      assert.notEqual(
+        res.recommendedAction,
+        "Investigate this category and add an assessor rule for it.",
+        `${category} has no ACTIONS entry`
+      );
+    }
   });
 
   await t.test("a category outside the taxonomy → medium, low confidence, names itself", async () => {

@@ -45,11 +45,48 @@ test("ordering: root-cause auth signal beats downstream rsync symptom", () => {
   assert.strictEqual(classify(text).error_category, "credentials");
 });
 
-test("ordering: session_timeout beats the auto-accepted-host-key warning", () => {
+test("ordering: session_timeout still wins next to the (now retired) known-hosts warning", () => {
   const text =
     "Warning: Permanently added '10.0.0.5' (ED25519) to the list of known hosts.\n" +
     "Timeout, server 10.0.0.5 not responding";
   assert.strictEqual(classify(text).error_category, "session_timeout");
+});
+
+// Phase 7 re-sync (data_acquisition f044c75, a61f231, 65b6da7).
+test("host_key_new is retired upstream (BUG-023): the known-hosts warning alone is not a category", () => {
+  const res = classify("Warning: Permanently added '10.0.0.5' (ED25519) to the list of known hosts.");
+  assert.strictEqual(res.error_category, "unknown");
+  assert.ok(
+    !connection_regexes.some((r) => r.error_category === "host_key_new"),
+    "host_key_new must not come back into the mirror"
+  );
+});
+
+test("host_key_unknown: strict-checking and interactive-prompt shapes are key-layer root causes", () => {
+  for (const text of [
+    "No ED25519 host key is known for 10.0.0.5 and you have requested strict checking.",
+    "Host key verification failed.",
+    "sshpass: host public key is unknown",
+    "The authenticity of host '10.0.0.5 (10.0.0.5)' can't be established.",
+    "Are you sure you want to continue connecting (yes/no/[fingerprint])?",
+  ]) {
+    const res = classify(text);
+    assert.strictEqual(res.error_category, "host_key_unknown", text);
+    assert.strictEqual(res.error_type, "key", text);
+    assert.strictEqual(res.manual_intervention, true, text);
+  }
+});
+
+test("ordering: host_key_changed beats host_key_unknown (the changed banner also ends 'verification failed')", () => {
+  const text =
+    "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\n" +
+    "Host key for 10.0.0.5 has changed and you have requested strict checking.\n" +
+    "Host key verification failed.";
+  assert.strictEqual(classify(text).error_category, "host_key_changed");
+});
+
+test("credentials: the sshpass scripts' own wrong-password line (BUG-023)", () => {
+  assert.strictEqual(classify("sshpass: incorrect password").error_category, "credentials");
 });
 
 test("ordering: specific partial-transfer curl-28 beats generic curl-28", () => {
@@ -69,8 +106,24 @@ test("no match / no text → unknown (literal values pinned)", () => {
   assert.deepStrictEqual(classify(null), UNKNOWN_LITERAL);
 });
 
-test("copied table is intact: 26 ordered entries, none with /g flags", () => {
-  assert.strictEqual(connection_regexes.length, 26);
+// The mirror must stay BYTE-identical to data_acquisition's
+// util/tools/connection_regex.js (never edited here). The container cannot see
+// the data_acquisition tree, so the bytes are pinned by hash: an accidental
+// local edit fails here, and a deliberate re-sync updates this pin together
+// with the source commit it came from (recorded in markdown/PHASE_LOG.md).
+// Source: data_acquisition DEV_docker d8dc0ad (Phase 7 re-sync).
+const MIRROR_SHA256 = "a651f7655317fd5f98e89cacf551df8401a8ac9f21cf79d242c90688ad93e2d7";
+
+test("mirror is byte-identical to the pinned data_acquisition source", () => {
+  const crypto = require("node:crypto");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const bytes = fs.readFileSync(path.join(__dirname, "../utils/classify/connection_regex.js"));
+  assert.strictEqual(crypto.createHash("sha256").update(bytes).digest("hex"), MIRROR_SHA256);
+});
+
+test("copied table is intact: 28 ordered entries, none with /g flags", () => {
+  assert.strictEqual(connection_regexes.length, 28);
   for (const entry of connection_regexes) {
     assert.strictEqual(entry.re.global, false, `${entry.error_category} must not use /g`);
     assert.ok(entry.error_category, "every entry carries an error_category");
@@ -98,6 +151,7 @@ test("classify layering: production first, engine only on miss, unknown when bot
     // If an engine regex ever matches one of these, the layer has started
     // reinterpreting production vocabulary — the exact thing it must never do.
     const productionSamples = [
+      "TIMED OUT (exit 124, outer timeout 840s)",
       "Connection timed out",
       "error: max-retries exceeded",
       "Connection to 10.0.0.1 port 22 timed out",
@@ -109,7 +163,8 @@ test("classify layering: production first, engine only on miss, unknown when bot
       "ssh: connect to host 10.0.0.1 port 22: No route to host",
       "rsync: connect to host 10.0.0.1 port 873: Connection refused",
       "remote host identification has changed",
-      "Warning: Permanently added '10.0.0.1' (ED25519) to the list of known hosts",
+      "No ED25519 host key is known for 10.0.0.1 and you have requested strict checking.",
+      "Are you sure you want to continue connecting (yes/no/[fingerprint])?",
       "Unable to negotiate with 10.0.0.1 port 22: no matching key exchange method found",
       "Login failed",
       "Permission denied (publickey,password)",
@@ -198,4 +253,95 @@ test("classify: each engine family's real producer text lands on its category", 
     // values → a text-only classifier must not guess.
     assert.equal(classify("File not found").error_category, "unknown");
   });
+});
+
+// ============================================================================
+// Phase 7: classifyEvent — classification reads eventText → note.stderr →
+// note.stdout (fallback, first recognized wins); the fingerprint is untouched.
+// Fixtures are the live shapes (incidents.error_events, 2026-12-09).
+// ============================================================================
+const { classifyEvent } = require("../domain/classify");
+const { eventText, fingerprint, FP_VERSION } = require("../domain/fingerprint");
+
+test("classifyEvent: reads note.stderr / note.stdout when eventText is silent or unrecognized", async (t) => {
+  await t.test("exec_list_dirs WARN: the cause is only in stderr (7k events/week were 'unknown')", () => {
+    const ev = {
+      type: "WARN",
+      func: "exec_list_dirs",
+      note: {
+        system_id: "SME01234",
+        stderr: "cd: Fatal error: max-retries exceeded\nls: Fatal error: max-retries exceeded\n",
+        stdout: "\n",
+      },
+    };
+    assert.strictEqual(eventText(ev), "");
+    assert.strictEqual(classifyEvent(ev).error_category, "max_retries");
+  });
+
+  await t.test("exec_hhm_data_grab WARN: partial pull in stderr", () => {
+    const ev = {
+      type: "WARN",
+      func: "exec_hhm_data_grab",
+      note: { stderr: "_align.hist)\nmget: Access failed: No such file (TubeSpits.csv)\n", stdout: "" },
+    };
+    const res = classifyEvent(ev);
+    assert.strictEqual(res.error_category, "file_missing_partial");
+    assert.strictEqual(res.successful_acquisition, true);
+  });
+
+  await t.test("the new producer shape: note.message is the bare regex message, stderr carries the signal", () => {
+    // data_acquisition now writes note.message = "max-retries exceeded" (the
+    // matched entry's .message). That text alone matches nothing — the fallback
+    // to stderr is what classifies it.
+    const ev = {
+      note: { message: "max-retries exceeded", stderr: "ls: Fatal error: max-retries exceeded\n" },
+    };
+    assert.strictEqual(classifyEvent(ev).error_category, "max_retries");
+  });
+
+  await t.test("stdout is consulted after stderr (ssh's unknown-host-key prompt arrives on stdout)", () => {
+    const ev = {
+      note: {
+        stderr: "something unrecognized",
+        stdout: "The authenticity of host '10.0.0.5 (10.0.0.5)' can't be established.",
+      },
+    };
+    assert.strictEqual(classifyEvent(ev).error_category, "host_key_unknown");
+    const both = { note: { stderr: "Connection timed out", stdout: "Are you sure you want to continue connecting" } };
+    assert.strictEqual(classifyEvent(both).error_category, "connection_timeout", "stderr precedes stdout");
+  });
+
+  await t.test("STRICTLY ADDITIVE: a recognized eventText is never overridden by stderr", () => {
+    // credentials sits BELOW connection_timeout in the table, so a concatenation
+    // would flip this event to connection_timeout. The fallback must not.
+    const ev = { err_msg: "Permission denied (publickey).", note: { stderr: "Connection timed out" } };
+    assert.strictEqual(classifyEvent(ev).error_category, "credentials");
+    assert.deepStrictEqual(classifyEvent(ev), classify(eventText(ev)));
+  });
+
+  await t.test("no text anywhere / non-string fields → unknown (literal values pinned)", () => {
+    assert.deepStrictEqual(classifyEvent({}), UNKNOWN_LITERAL);
+    assert.deepStrictEqual(classifyEvent(null), UNKNOWN_LITERAL);
+    assert.deepStrictEqual(classifyEvent({ note: { stderr: 42, stdout: ["x"] } }), UNKNOWN_LITERAL);
+    assert.deepStrictEqual(classifyEvent({ note: "not an object" }), UNKNOWN_LITERAL);
+  });
+
+  await t.test("for every event classify(eventText) recognizes, classifyEvent agrees exactly", () => {
+    const samples = [
+      { err_msg: "rsync error: timeout in data send/receive (code 30)", note: { stderr: "Host key verification failed." } },
+      { note: { message: "JOB HALTED", stderr: "Connection timed out" } },
+      { note: { txt: "NO TUNNEL FOUND", stdout: "Login failed" } },
+    ];
+    for (const ev of samples) {
+      const narrow = classify(eventText(ev));
+      if (narrow.error_category !== "unknown") assert.deepStrictEqual(classifyEvent(ev), narrow);
+    }
+  });
+});
+
+test("fingerprint is unchanged by the wider classification text (FP_VERSION stays 1)", () => {
+  assert.strictEqual(FP_VERSION, 1);
+  const base = { type: "WARN", func: "exec_list_dirs", tag: "", note: { system_id: "SME01234" } };
+  const withOutput = { ...base, note: { ...base.note, stderr: "ls: Fatal error: max-retries exceeded\n", stdout: "x" } };
+  assert.strictEqual(fingerprint("data_acquisition", withOutput), fingerprint("data_acquisition", base));
 });

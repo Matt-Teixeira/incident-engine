@@ -55,16 +55,17 @@
 // severity NOWHERE in this file — it appears only in reasons and confidence.
 //
 // ============================================================================
-// COVERAGE: all categories resolve (20 production + 9 engine + 2 caller-set)
+// COVERAGE: all categories resolve (21 production + 9 engine + 1 caller-set)
 // ============================================================================
 // R0 provenance gate (rounds 1+2)              → 'oracle': assess as `unknown`, quiet;
 //                                                 missing/invalid: medium @0.2, LOUD, never info
 // R1 unknown           (caller-set)            → medium @0.3 both types (PERMANENT policy, Phase 6 developer-decided)
-// R2 hanging_exec      (caller-set)            → medium (low on WARN? no — see R2)
+//    + RETIRED categories (Phase 7: host_key_new) → assessed as unknown, reason names the retirement
+// R2 hanging_exec      — RETIRED special case (Phase 7): now a production entry, resolves via R6
 // R3 not in the taxonomy                       → documented default (medium, low confidence)
 // R4 successful_acquisition:true (4 cats)      → data acquired: info, or low if a human is flagged
 // R5 manual_intervention:true   (5 cats)       → high (WARN only lowers confidence)
-// R6 error_type 'connection'    (10 cats)      → transport: blast-radius split, both types
+// R6 error_type 'connection'    (11 cats)      → transport: blast-radius split, both types
 // R7 error_type 'file'          (1+1 cats)     → medium (WARN only lowers confidence;
 //                                                 incl. engine input_file_missing — developer-decided)
 // R7b engine types (Phase 6): 'halt' → medium; 'crash' → medium; 'quality' → medium
@@ -115,7 +116,10 @@ const { SEVERITY, EVENT_TYPE } = require("./contract");
 // v2 (Phase 6): engine classifier layer — new categories with producer-evidence
 // severities; interim-M2 reason retired for the permanent residual-unknown
 // policy. The bump makes every stored assessment re-stamp exactly once.
-const RULES_VERSION = 2;
+// v3 (Phase 7): production mirror re-synced — host_key_unknown action added,
+// host_key_new retired upstream (RETIRED path below), hanging_exec now a real
+// production entry (R2).
+const RULES_VERSION = 3;
 
 // Blast-radius escalation threshold: distinct entities sharing one fingerprint.
 //
@@ -137,9 +141,10 @@ const RULES_VERSION = 2;
 // choice was made on the fleet-fraction principle instead of the count.
 const BLAST_RADIUS_ENTITIES = 22;
 
-// Caller-set categories — NOT in connection_regexes (docs/error-taxonomy.md):
-// classify() returns 'unknown' when no pattern matched, and 'hanging_exec' is
-// set by a caller on exec timeout. They have no taxonomy entry, hence no flags.
+// The one caller-set category — NOT in connection_regexes (docs/error-taxonomy.md):
+// classify() returns 'unknown' when no pattern matched; it has no taxonomy
+// entry, hence no flags. ('hanging_exec' was caller-set too until Phase 7; it
+// is now a production entry and resolves through the taxonomy like the rest.)
 const UNKNOWN = "unknown";
 const HANGING_EXEC = "hanging_exec";
 
@@ -184,8 +189,8 @@ const ACTIONS = Object.freeze({
   credentials: "Update the stored credentials for this host, then re-run.",
   host_key_changed:
     "Verify the host's key fingerprint against the real host (reinstall vs. MITM), then update known_hosts.",
-  host_key_new:
-    "Verify the auto-accepted host key fingerprint against the real host — the container's ssh accepted it silently.",
+  host_key_unknown:
+    "Verify the host's key fingerprint and import it into the shared SSH bundle (known_hosts); a tunnel reset cannot create trust.",
   key_exchange: "Enable a key-exchange algorithm this host supports, or update the host's SSH config.",
   file_missing: "Confirm the expected file exists on the host and the path pattern still matches.",
   permission_denied_partial:
@@ -225,12 +230,25 @@ const ACTIONS = Object.freeze({
     "Fix the producer(s): records are stored with a null host_datetime, and a null in the record selected for the alert.offline_hhm_conn upsert breaks it (quoted 'null' rejected by timestamptz) across the Philips/GE/Siemens post-processors — skip/null-handle invalid timestamps or select a VALID one (note CV/eventlog selects the first record, the rest the last); also fix the parser pattern.",
   no_new_data: "No action — nothing new to process; the normal state between acquisitions.",
   counter_reset_reread: "No action — the producer detected the rotation and re-read the whole file.",
+  [HANGING_EXEC]: "Investigate the hung command on this host; confirm the exec timeout is appropriate.",
   // caller-set
   [UNKNOWN]: "Add an engine_regexes.js pattern (or a producer-evidence verdict) for this message, then re-assess.",
-  [HANGING_EXEC]: "Investigate the hung command on this host; confirm the exec timeout is appropriate.",
 });
 
 const GENERIC_ACTION = "Investigate this category and add an assessor rule for it.";
+
+// Categories the production mirror USED to emit and has deliberately retired
+// upstream. A stored incident can still carry one (category is refreshed only
+// when a newer event arrives), so it resolves explicitly instead of falling to
+// R3, whose "add an assessor rule" action would misdirect. A retired category
+// is NOT evidence: upstream retired it because it was wrong. host_key_new
+// matched the known-hosts warning that the read-only ssh bundle prints on EVERY
+// run, so it swallowed the real cause (wrong password, timeout, generic ssh
+// failure) — data_acquisition 65b6da7, BUG-023. Assessed exactly like unknown.
+const RETIRED = Object.freeze({
+  host_key_new:
+    "retired upstream (data_acquisition BUG-023): it matched a known-hosts warning printed on every run and masked the real cause",
+});
 
 // The invalid-provenance branch's remediation (round-3 review, low): the gap is
 // in the DATA, not in the rules table, so GENERIC_ACTION ("add an assessor
@@ -327,7 +345,10 @@ const assess = async (dossier) => {
     );
   }
   const trustedCategory = src === "classifier";
-  const category = trustedCategory ? storedCategory : UNKNOWN;
+  // A RETIRED category (see RETIRED) is no evidence either, whatever its
+  // provenance: it is assessed as unknown, and the reason names it.
+  const retiredReason = RETIRED[storedCategory] || null;
+  const category = trustedCategory && !retiredReason ? storedCategory : UNKNOWN;
   // Only meaningful when the gate rejected a real category — used for the reason.
   const discardedCategory = !trustedCategory && storedCategory !== UNKNOWN ? storedCategory : null;
 
@@ -375,13 +396,18 @@ const assess = async (dossier) => {
           `stored category '${discardedCategory}' came from the recovery oracle, not from this incident's own events — it is the latest unrelated category for this equipment and is time-uncorrelated, so it is not evidence about this problem`,
         ]
       : [];
+    if (retiredReason) {
+      provenance.push(`stored category '${storedCategory}' is ${retiredReason} — not evidence about this problem`);
+    }
     return result(
       SEVERITY.MEDIUM,
       category,
       0.3,
       [
         "unclassified — needs a pattern or a producer-evidence verdict",
-        "no classifier pattern matched this message (production mirror and engine layer both missed)",
+        retiredReason
+          ? "the pattern that once matched this message has been retired upstream; no current pattern is on record for it"
+          : "no classifier pattern matched this message (production mirror and engine layer both missed)",
         ...provenance,
         isWarn
           ? "producer labeled this WARN rather than ERROR — which says nothing about whether the acquisition succeeded"
@@ -392,26 +418,19 @@ const assess = async (dossier) => {
     );
   }
 
-  // ---- R2: hanging_exec (caller-set; no taxonomy entry) --------------------
-  // An exec that never returned. Not a live category (0 incidents), but it is
-  // part of the documented vocabulary, so it resolves explicitly rather than
-  // landing in the default.
-  if (category === HANGING_EXEC) {
-    // Not capped on WARN either (review, MEDIUM): a command that blew its exec
-    // timeout did not complete, whatever the producer labeled it.
-    return result(
-      SEVERITY.MEDIUM,
-      category,
-      isWarn ? 0.4 : 0.5,
-      [
-        "command exceeded its exec timeout — the step never completed",
-        isWarn
-          ? "producer labeled this WARN rather than ERROR — which says nothing about whether the acquisition succeeded"
-          : "producer labeled this ERROR",
-      ],
-      actionFor(HANGING_EXEC)
-    );
-  }
+  // ---- R2: hanging_exec — RETIRED as a special case (Phase 7) --------------
+  // hanging_exec used to be caller-set (no taxonomy entry), so it needed its own
+  // branch (always medium). Since data_acquisition d8dc0ad it is a REAL
+  // production entry (index 0 of connection_regex.js: error_type 'connection',
+  // connection_error true, no manual_intervention, no successful_acquisition —
+  // the same flags as the exec wrappers' own hanging_exec online-queue record).
+  // By this file's rule 2 (derive from the taxonomy, never hand-list slugs) it
+  // now resolves through R6 like every other transport fault: medium when
+  // localized, high at/above the blast-radius threshold. The only behavioural
+  // change vs. the old R2: a timeout wave across >= BLAST_RADIUS_ENTITIES
+  // entities is now high (a fleet-wide hang is an outage), and confidence
+  // follows R6 (0.8 ERROR / 0.6 WARN). R6 adds the timeout reason line.
+  // An ORACLE-sourced hanging_exec is still rejected by R0 (assessed unknown).
 
   const entry = TAXONOMY[category];
 
@@ -505,12 +524,16 @@ const assess = async (dossier) => {
       : "producer labeled this ERROR";
     // Confidence, not severity, carries the WARN uncertainty (review, MEDIUM).
     const conf = isWarn ? 0.6 : 0.8;
+    // hanging_exec rides this rule (see R2); say what actually happened.
+    const timeoutReason =
+      category === HANGING_EXEC ? ["command exceeded its exec timeout — the step never completed"] : [];
     return entityCount >= BLAST_RADIUS_ENTITIES
       ? result(
           SEVERITY.HIGH,
           category,
           conf,
           [
+            ...timeoutReason,
             "transient transport fault (taxonomy error_type=connection) — retry-eligible",
             typeReason,
             `${blastReason} — at or above the ${BLAST_RADIUS_ENTITIES}-entity threshold (~10% of the fleet): fleet-wide, not one host`,
@@ -522,6 +545,7 @@ const assess = async (dossier) => {
           category,
           conf,
           [
+            ...timeoutReason,
             "transient transport fault (taxonomy error_type=connection) — retry-eligible",
             typeReason,
             `${blastReason} — below the ${BLAST_RADIUS_ENTITIES}-entity threshold: localized to this equipment`,
@@ -655,6 +679,7 @@ const assess = async (dossier) => {
 };
 
 module.exports = {
+  RETIRED,
   assess,
   RULES_VERSION,
   BLAST_RADIUS_ENTITIES,
