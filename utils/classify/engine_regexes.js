@@ -27,6 +27,15 @@
 //   crash       — an unhandled exception; a code defect needing a developer
 //   quality     — a handled data-quality anomaly; the producer continues
 //   status      — a normal between-acquisition state; nothing to do
+//
+// Optional engine-only flag (never on production entries — that table is a
+// verbatim mirror):
+//   secondary_symptom: true — the message only ever appears ALONGSIDE another
+//                 incident on the same equipment that already carries the
+//                 severity (cite the producer code that guarantees it). The
+//                 assessor rates it low (rules.js R4b) so one broken system is
+//                 not counted as two highs; manual_intervention still drives
+//                 the action text.
 "use strict";
 
 const engine_regexes = [
@@ -39,10 +48,17 @@ const engine_regexes = [
     // tunnel reset has no row in the IPsec tunnel table → `continue`: the
     // failing system CANNOT be auto-remediated until a human adds/fixes the
     // tunnel row. (The reset flow only receives IPs of systems already failing.)
+    // secondary_symptom (Phase 7 follow-up, owner via orchestrator 2026-12-09):
+    // BECAUSE the reset flow only sees systems already failing, every
+    // occurrence sits beside that system's own transport incident (live
+    // 2026-12-09: SME20233 / SME20596 / SME20600 each have open max_retries
+    // incidents). That incident is the actionable one; this is the
+    // diagnostic explaining why auto-reset did not clear it.
     error_category: "tunnel_not_found",
     message: "failing system's IP has no tunnel record - auto-reset impossible until the tunnel table is fixed",
     manual_intervention: true,
     successful_acquisition: false,
+    secondary_symptom: true,
     re: /^NO TUNNEL FOUND$/,
   },
   {

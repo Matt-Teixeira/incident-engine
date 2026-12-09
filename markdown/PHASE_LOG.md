@@ -145,14 +145,35 @@ Open 468 / resolved 94 (49 auto_recovery, 45 stale) of 562 on 2026-12-09. The lo
   `assessor_version` back and forth and write rows the owner has not approved. Run them
   after release.
 
+## Follow-up: `tunnel_not_found` → low (2026-12-09, `RULES_VERSION` 4)
+
+Owner decision relayed by server-orchestrator-25. Since data_acquisition d8dc0ad puts the
+system id on the message, the open `tunnel_not_found` incidents are per system: SME20233,
+SME20596 and SME20600 (opened 13:40 today), plus the old `__global__` one (368), which no
+longer receives events. Checked read-only: each of the three systems already has open
+`max_retries` incidents, including one high. That incident is the actionable one; the
+tunnel lookup explains why auto-reset did not clear it.
+
+- New engine-only flag `secondary_symptom: true` on the `tunnel_not_found` entry in
+  `engine_regexes.js`. The assessor reads it from the taxonomy (rule 2: no hand-listed
+  slugs).
+- New rule **R4b**, before R5: `secondary_symptom` → **low** on both types (confidence 0.8
+  ERROR / 0.75 WARN), with no blast-radius escalation. Each system's own transport
+  incident escalates through R6. `manual_intervention` stays true, so the action still
+  says to fix the tunnel row.
+- A flat low, not "low only while a `max_retries` sibling is open". `assess()` sees one
+  dossier, a sibling-aware rule would change the dossier contract, and the producer
+  guarantees the sibling exists (the reset flow only receives IPs of failing systems).
+- `RULES_VERSION` 3 → 4: every stored assessment re-stamps once on the first post-release
+  run.
+- Tests: 231/231 (+5: flag scope, low at every blast radius and type, classifier → assess
+  end to end, oracle still rejected by R0).
+
 ## Follow-Up Tasks (owner)
 
-- Approve or decline the backfill of stored `unknown` / `host_key_new` rows. Sizing is
-  above; there is no script yet, by design.
-- Decide `tunnel_not_found` severity. data_acquisition reads it as diagnostic only:
-  `resetTunnels()` has long been commented out, and `util.ip_sec` looks stale. It is
-  currently high via `manual_intervention` (one `__global__` incident, ~6k
-  occurrences/day).
+- Backfill of stored `unknown` / `host_key_new` rows: **declined** (owner, relayed
+  2026-12-09).
+- ~~Decide `tunnel_not_found` severity~~: low, see the follow-up above.
 - CLAUDE.md still says "Nothing is built yet" / "Next planned work is Phase 1". It needs
   correcting, with the owner's go-ahead.
 - Release both apps (`build-release.sh`). incident-engine first is safe: the

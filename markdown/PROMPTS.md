@@ -71,12 +71,12 @@ Later, read-only insight moves to the operator surface: a **dashboard incidents 
   is a capped `inserted_at` window per transaction, advancing the watermark per slice and
   looping until caught up. It must keep the aggregate's exactly-once guarantee.
 
-- a **re-classification backfill** of stored `incidents.error_events` (`unknown` /
-  retired `host_key_new` rows) and the incident rows it would move: sized by
-  `integration/reclassify_dryrun.js` in Phase 7 (10,418 events, 86 incidents, 75 open
-  medium→high); not run, owner's decision
-- **`tunnel_not_found` severity** (Phase 6 high via manual_intervention): data_acquisition
-  reads it as diagnostic only (resetTunnels() disabled, `util.ip_sec` stale); owner's call
+- ~~re-classification backfill~~ of stored `incidents.error_events`: **declined**
+  2026-12-09 (owner, relayed by server-orchestrator-25). It only rewrites history; the
+  dormant rows stale-close. Sizing stays in `integration/reclassify_dryrun.js`.
+- ~~`tunnel_not_found` severity~~: **decided** 2026-12-09 (owner, relayed by
+  server-orchestrator-25): low via the engine `secondary_symptom` flag (rules R4b,
+  `RULES_VERSION` 4). See PHASE_LOG Phase 7 "Follow-up".
 
 These are decided in future phases, not hidden inside unrelated edits.
 

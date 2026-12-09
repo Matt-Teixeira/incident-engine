@@ -101,7 +101,7 @@ silently.
 
 | error_category | error_type | producer evidence (file cited at the entry) | severity |
 | --- | --- | --- | --- |
-| `tunnel_not_found` | config | failing IP has no tunnel row → auto-reset impossible (`get-tunnels-by-ip.js`) | high (manual_intervention) |
+| `tunnel_not_found` | config | failing IP has no tunnel row → auto-reset impossible (`get-tunnels-by-ip.js`) | low (`secondary_symptom`; manual_intervention keeps the action) — was high until the Phase 7 follow-up |
 | `config_missing` | config | system row lacks host_ip/credentials_group/acquisition_script → skipped "so ops can fix the row" (`_shared.js`) | high (manual_intervention) |
 | `credential_decrypt_error` | credentials | stored credential fails AES-GCM decrypt → cannot authenticate (`_configs.js`/`decrypt.js`) | high (manual_intervention) |
 | `job_halted` | halt | rsync produced nothing → job returns (`demo_systems`, `mmb`) | medium |
@@ -156,6 +156,10 @@ pattern or verdict exists.
     `permission_denied_partial` is the only category carrying BOTH flags, and "data was
     acquired" must win over "a human is needed" for SEVERITY (nothing was lost) while the
     human still drives the recommended action.
+  - `secondary_symptom: true` (engine-only flag; today only `tunnel_not_found`) → **low** on
+    both types, no blast-radius escalation. The message only fires beside the same system's
+    own failing-acquisition incident, which carries the severity; rating both high counted one
+    broken system twice. Runs before the `manual_intervention` rule, like the rule above.
   - `manual_intervention: true` → **high** on both types (WARN lowers confidence to 0.75, not
     severity — see "What `type` does NOT mean" below).
   - `error_type: connection` (11 categories — every transport fault, not just the four the

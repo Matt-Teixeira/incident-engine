@@ -64,6 +64,8 @@
 // R2 hanging_exec      — RETIRED special case (Phase 7): now a production entry, resolves via R6
 // R3 not in the taxonomy                       → documented default (medium, low confidence)
 // R4 successful_acquisition:true (4 cats)      → data acquired: info, or low if a human is flagged
+// R4b secondary_symptom:true    (1 engine cat) → low: a diagnostic beside the system's own
+//                                                 transport incident (Phase 7 follow-up: tunnel_not_found)
 // R5 manual_intervention:true   (5 cats)       → high (WARN only lowers confidence)
 // R6 error_type 'connection'    (11 cats)      → transport: blast-radius split, both types
 // R7 error_type 'file'          (1+1 cats)     → medium (WARN only lowers confidence;
@@ -119,7 +121,9 @@ const { SEVERITY, EVENT_TYPE } = require("./contract");
 // v3 (Phase 7): production mirror re-synced — host_key_unknown action added,
 // host_key_new retired upstream (RETIRED path below), hanging_exec now a real
 // production entry (R2).
-const RULES_VERSION = 3;
+// v4 (Phase 7 follow-up): R4b secondary_symptom → low (tunnel_not_found was
+// high via R5).
+const RULES_VERSION = 4;
 
 // Blast-radius escalation threshold: distinct entities sharing one fingerprint.
 //
@@ -156,7 +160,7 @@ const HANGING_EXEC = "hanging_exec";
  * across entries), so first-entry-wins is well-defined. Built rather than
  * hand-copied so the taxonomy cannot drift away from the rules.
  *
- * @returns {Object<string, {error_type: string, manual_intervention: boolean, successful_acquisition: boolean}>}
+ * @returns {Object<string, {error_type: string, manual_intervention: boolean, successful_acquisition: boolean, secondary_symptom: boolean}>}
  */
 const buildTaxonomy = (entries) => {
   const table = Object.create(null);
@@ -166,6 +170,8 @@ const buildTaxonomy = (entries) => {
       error_type: entry.error_type,
       manual_intervention: entry.manual_intervention === true,
       successful_acquisition: entry.successful_acquisition === true,
+      // engine-only flag (engine_regexes.js header); absent → false
+      secondary_symptom: entry.secondary_symptom === true,
     });
   }
   return table;
@@ -481,11 +487,45 @@ const assess = async (dossier) => {
         );
   }
 
+  // ---- R4b: a secondary symptom (engine flag secondary_symptom) -----------
+  // Phase 7 follow-up (owner, via the orchestrator, 2026-12-09). An entry with
+  // this flag only ever fires BESIDE another incident on the same equipment
+  // that already carries the severity — tunnel_not_found comes from the
+  // tunnel-reset flow, which only receives IPs of systems already failing, so
+  // that system's own transport incident (max_retries etc.) is the actionable
+  // one. Rating it high too counted one broken system as two highs. It lands
+  // at LOW, not info: it is still a real defect a human must fix (the tunnel
+  // row), and the action text says so. Runs BEFORE R5 for the same reason R4
+  // does: the flag answers "how bad on its own?", manual_intervention answers
+  // "who fixes it?". No blast-radius escalation: if many systems lack tunnel
+  // rows, each one's transport incident escalates through R6 on its own.
+  // Deliberately a flat verdict rather than "low only while a sibling incident
+  // is open": assess() sees one dossier, and the producer guarantees the
+  // sibling exists.
+  if (entry.secondary_symptom) {
+    return result(
+      SEVERITY.LOW,
+      category,
+      isWarn ? 0.75 : 0.8,
+      [
+        "secondary symptom — fires only beside this equipment's own failing-acquisition incident, which carries the severity (engine_regexes.js producer evidence)",
+        entry.manual_intervention
+          ? "taxonomy flags manual_intervention: a human must still fix the underlying row, but this is not a second outage"
+          : "no manual_intervention flagged",
+        isWarn
+          ? "producer labeled this WARN rather than ERROR — which says nothing about whether the acquisition succeeded"
+          : "producer labeled this ERROR",
+      ],
+      actionFor(category)
+    );
+  }
+
   // ---- R5: a human must act (manual_intervention) --------------------------
   // Looked up BY CATEGORY from connection_regex.js rather than hand-listed, so
   // the classifier table stays the single source of truth (live: credentials,
-  // file_missing, host_key_changed, host_key_new, key_exchange —
-  // permission_denied_partial is caught by R4 above).
+  // file_missing, host_key_changed, host_key_unknown, key_exchange, plus the
+  // engine's config_missing / credential_decrypt_error —
+  // permission_denied_partial is caught by R4, tunnel_not_found by R4b).
   //
   // NOT capped on WARN (Phase 4 review, MEDIUM finding). An earlier cut rated
   // manual_intervention+WARN as medium on the theory that "WARN means the run

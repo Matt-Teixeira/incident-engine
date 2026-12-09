@@ -26,7 +26,12 @@ Branch `DEV`, Phase 7 commits (see `git log`). Files:
   `prompts/prompt_7_classifier_resync_wider_text.txt`.
 
 Out of scope: the two-layer classifier design (Phase 6); the fingerprint formula; hhm_rpp_philips's
-ambiguous texts; `tunnel_not_found` severity (an open owner decision).
+ambiguous texts.
+
+Follow-up commit (in scope): `tunnel_not_found` → low via the engine-only `secondary_symptom`
+flag and rule R4b in `domain/assessor/rules.js` (`RULES_VERSION` 4). Check that R4b cannot catch
+any other category, that it runs before R5 without changing R5 for the rest, and the reasoning
+in PHASE_LOG Phase 7 "Follow-up".
 
 ## 3. How to run / verify
 
@@ -65,8 +70,8 @@ cmp utils/classify/connection_regex.js ~/apps/data_acquisition/util/tools/connec
 
 ## 6. Intentionally deferred
 
-- Backfill of stored rows (owner decision; sized in PHASE_LOG).
-- `tunnel_not_found` severity; the CLAUDE.md status refresh; the release of both apps.
+- Backfill of stored rows (declined by the owner; sized in PHASE_LOG).
+- The CLAUDE.md status refresh; the release of both apps.
 - `sample_message` is `''` for empty-eventText incidents (operators see no text). It could fall back to
   stderr, but that is a schema-adjacent display change for a later phase.
 

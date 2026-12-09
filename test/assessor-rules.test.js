@@ -204,7 +204,10 @@ test("assessor: residual unknown → PERMANENT medium, both types (Phase 6 decis
 
 test("assessor: manual_intervention is looked up by category, not hand-listed", async (t) => {
   const manualCats = Object.keys(TAXONOMY).filter(
-    (c) => TAXONOMY[c].manual_intervention && !TAXONOMY[c].successful_acquisition
+    (c) =>
+      TAXONOMY[c].manual_intervention &&
+      !TAXONOMY[c].successful_acquisition &&
+      !TAXONOMY[c].secondary_symptom
   );
 
   await t.test("every manual_intervention category → high on ERROR", async () => {
@@ -627,7 +630,7 @@ test("assessor: engine-layer families resolve to their producer-evidence severit
   // engine_regexes.js entry, and two of them are explicit developer decisions
   // (2026-07-17): input_file_missing → medium, residual unknown → medium.
   const expect = {
-    tunnel_not_found: SEVERITY.HIGH,          // manual_intervention → R5
+    tunnel_not_found: SEVERITY.LOW,           // secondary_symptom → R4b (Phase 7 follow-up; was high via R5)
     config_missing: SEVERITY.HIGH,            // manual_intervention → R5
     credential_decrypt_error: SEVERITY.HIGH,  // manual_intervention → R5
     job_halted: SEVERITY.MEDIUM,              // halt → R7b
@@ -663,5 +666,51 @@ test("assessor: engine-layer families resolve to their producer-evidence severit
   await t.test("status-family categories never escalate on blast radius", async () => {
     const res = await assess(dossier({ category: "no_new_data", type: "WARN", entity_count: 59 }));
     assert.equal(res.severity, SEVERITY.INFO);
+  });
+});
+
+test("assessor: R4b secondary_symptom → low (Phase 7 follow-up, tunnel_not_found)", async (t) => {
+  const { engine_regexes } = require("../utils/classify/engine_regexes");
+  const { connection_regexes } = require("../utils/classify/connection_regex");
+  const secondary = Object.keys(TAXONOMY).filter((c) => TAXONOMY[c].secondary_symptom);
+
+  await t.test("the flag is engine-only and currently marks exactly tunnel_not_found", () => {
+    assert.deepEqual(secondary, ["tunnel_not_found"]);
+    assert.ok(
+      connection_regexes.every((e) => e.secondary_symptom === undefined),
+      "the production mirror is verbatim and never carries the engine flag"
+    );
+    for (const e of engine_regexes) {
+      assert.ok(
+        e.secondary_symptom === undefined || typeof e.secondary_symptom === "boolean",
+        `${e.error_category}: secondary_symptom must be boolean when present`
+      );
+    }
+  });
+
+  await t.test("low on both types, at any blast radius, with the real (non-generic) action", async () => {
+    for (const type of ["WARN", "ERROR"]) {
+      for (const entity_count of [1, BLAST_RADIUS_ENTITIES, 59]) {
+        const res = await assess(dossier({ category: "tunnel_not_found", type, entity_count }));
+        assert.equal(res.severity, SEVERITY.LOW, `${type}/${entity_count}`);
+        assert.equal(res.confidence, type === "WARN" ? 0.75 : 0.8);
+        assert.ok(res.reasons.some((r) => r.startsWith("secondary symptom")));
+        assert.ok(res.recommendedAction.includes("tunnel row"), "keeps the human action");
+      }
+    }
+  });
+
+  await t.test("classifier-sourced end to end: NO TUNNEL FOUND → tunnel_not_found → low", async () => {
+    const { classify } = require("../domain/classify");
+    const cls = classify("NO TUNNEL FOUND");
+    assert.equal(cls.error_category, "tunnel_not_found");
+    const res = await assess(dossier({ category: cls.error_category, category_source: "classifier", type: "WARN" }));
+    assert.equal(res.severity, SEVERITY.LOW);
+  });
+
+  await t.test("an oracle-sourced tunnel_not_found is still rejected by R0", async () => {
+    const res = await assess(dossier({ category: "tunnel_not_found", category_source: "oracle", type: "WARN" }));
+    assert.equal(res.category, "unknown");
+    assert.equal(res.severity, SEVERITY.MEDIUM);
   });
 });
