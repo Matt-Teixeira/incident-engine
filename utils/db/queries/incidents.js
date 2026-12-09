@@ -191,6 +191,14 @@ ON CONFLICT (fingerprint, entity) DO UPDATE SET
   -- is deterministic on eventText and the category keywords survive normalize).
   -- If a future taxonomy change ever makes a fingerprint mixed-category, prefer a
   -- confident category over 'unknown' here.
+  -- Phase 7 re-measure: classification now reads note.stderr/note.stdout as a
+  -- fallback (classifyEvent), which the fingerprint does NOT hash — so an
+  -- (fingerprint, entity) group CAN now hold more than one category in principle
+  -- (empty-eventText exec WARNs whose stderr differs run to run). Live dry run
+  -- (integration/reclassify_dryrun.js, 2026-12-09): 0 of 562 (fingerprint, entity)
+  -- groups mixed after re-classification, 1 of 114 fingerprints mixed ACROSS
+  -- entities (harmless here — this refresh is per (fingerprint, entity)). The
+  -- refresh is left unchanged; re-run the dry run when the mix question returns.
   sample_run_id  = CASE WHEN EXCLUDED.last_seen > inc.last_seen OR (EXCLUDED.last_seen = inc.last_seen AND EXCLUDED.sample_run_id > inc.sample_run_id) THEN EXCLUDED.sample_run_id  ELSE inc.sample_run_id  END,
   sample_message = CASE WHEN EXCLUDED.last_seen > inc.last_seen OR (EXCLUDED.last_seen = inc.last_seen AND EXCLUDED.sample_run_id > inc.sample_run_id) THEN EXCLUDED.sample_message ELSE inc.sample_message END,
   category       = CASE WHEN EXCLUDED.last_seen > inc.last_seen OR (EXCLUDED.last_seen = inc.last_seen AND EXCLUDED.sample_run_id > inc.sample_run_id) THEN EXCLUDED.category       ELSE inc.category       END,

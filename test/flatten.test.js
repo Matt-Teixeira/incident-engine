@@ -208,3 +208,24 @@ test("note.system_id is authoritative; sme derivation is the fallback (finding 2
   assert.strictEqual(mk({ sme: "SME99999" }).system_id, "SME99999");
   assert.strictEqual(mk({ system_id: "not-a-system" }).system_id, null);
 });
+
+// Phase 7: flatten classifies with classifyEvent (eventText → note.stderr →
+// note.stdout) while the fingerprint keeps hashing eventText only.
+test("flatten: stderr-only exec WARN is classified, fingerprint unchanged by the output fields", () => {
+  const { flattenRun: flat } = require("../jobs/materialize/flatten");
+  const base = { type: "WARN", func: "exec_list_dirs", tag: "", note: { system_id: "SME01234" } };
+  const withStderr = {
+    ...base,
+    note: { ...base.note, stderr: "cd: Fatal error: max-retries exceeded\n", stdout: "\n" },
+  };
+  const { rows } = flat({
+    run_id: "00000000-0000-0000-0000-000000000001",
+    app_name: "data_acquisition",
+    warn_error_logs: [base, withStderr],
+  });
+  assert.strictEqual(rows[0].error_category, "unknown");
+  assert.strictEqual(rows[1].error_category, "max_retries");
+  assert.strictEqual(rows[1].error_type, "connection");
+  assert.strictEqual(rows[0].fingerprint, rows[1].fingerprint);
+  assert.strictEqual(rows[1].fp_version, 1);
+});

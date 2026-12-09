@@ -5,7 +5,7 @@
 "use strict";
 
 const { FP_VERSION, fingerprint, eventText } = require("../../domain/fingerprint");
-const { classify } = require("../../domain/classify");
+const { classifyEvent } = require("../../domain/classify");
 const { entity, deriveSystemId } = require("../../domain/entity");
 const { nonEmptyString } = require("../../domain/strings");
 
@@ -60,7 +60,10 @@ function flattenRun({ run_id, app_name, warn_error_logs }) {
           ? event.note
           : {};
       const text = eventText(event);
-      const cls = classify(text);
+      // Classification reads a WIDER text than the fingerprint (Phase 7):
+      // eventText, then note.stderr, then note.stdout. The fingerprint below
+      // still hashes eventText only — FP_VERSION is unchanged.
+      const cls = classifyEvent(event, text);
       const sme = nonEmptyString(note.sme);
       // The value actually STORED in the sme column (capped to VARCHAR(16)).
       // entity() must derive from THIS, not the uncapped sme: otherwise a >16
