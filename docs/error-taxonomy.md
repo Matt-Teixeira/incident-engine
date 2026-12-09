@@ -6,14 +6,29 @@ the production classifier** at `/opt/apps/data_acquisition/util/tools/connection
 the pipeline already computes onto `stats.acquisition_history.error_category` and
 `alert.offline_*_conn.error_category` — rather than inventing one.
 
-> **Source of truth:** the live `connection_regex.js`. This doc is a snapshot for design;
-> when Phase 2 copies that file in, re-confirm the entries against it and update here if
-> they differ (FLOW Step 2).
+> **Source of truth:** `data_acquisition`'s `util/tools/connection_regex.js` on its
+> **DEV_docker** branch (`~/apps/data_acquisition`). The mirror is synced from there,
+> byte-identical (not from the `/opt` release copy, which lags until the owner releases
+> data_acquisition). Last sync: **Phase 7, DEV_docker `d8dc0ad`** (sha256 pinned in
+> `test/classify.test.js`). The orchestrator's closeout byte-compares the two dev trees.
 
 ## How the classifier is used
 
-- Input text = `err_msg || note.message || note.txt || note.skip_reason || ''` from a
-  `warn_error_logs` event. Live-verified 2026-07-14: `err_msg` is sparse (0% on
+- **Two texts since Phase 7 — do not confuse them:**
+  - the **fingerprint text** (`eventText`, `domain/fingerprint.js`, frozen at `FP_VERSION`
+    1) = `err_msg || note.message || note.txt || note.skip_reason || ''`;
+  - the **classification text** (`classifyEvent`, `domain/classify.js`) = a FALLBACK chain
+    `eventText → note.stderr → note.stdout`: the first text either layer recognizes wins.
+    data_acquisition's exec catch paths put the command output only in `note.stderr` /
+    `note.stdout` (tail-truncated to 4096 chars). Example: `exec_list_dirs` WARNs carry
+    "max-retries exceeded" only in stderr, and ssh's unknown-host-key prompt reaches the
+    log on stdout. The fallback is **strictly additive**: an event whose eventText is
+    already recognized keeps its category, so only former `unknown` events move
+    (unit-enforced). A concatenation was rejected because a stderr pattern higher in the
+    table would override a category the eventText already earned. `error_category` is not
+    in the fingerprint, so this re-keys nothing.
+- Fingerprint-text history: `err_msg || note.message || note.txt || note.skip_reason || ''`
+  from a `warn_error_logs` event. Live-verified 2026-07-14: `err_msg` is sparse (0% on
   `hhm_rpp_ge`, 55% on `data_acquisition`); `note.message` is the primary fallback
   (100% on GE); `note.txt` is a `data_acquisition`-only second fallback (~15% of its
   events, e.g. `{txt: "NO TUNNEL FOUND"}`); `note.skip_reason` (e.g.
@@ -22,8 +37,10 @@ the pipeline already computes onto `stats.acquisition_history.error_category` an
 - `connection_regexes` is an **ordered** array; **first match wins**. Ordering places
   root-cause signals (SSH auth, host-key) above downstream symptoms (generic "connection
   unexpectedly closed"). Patterns are **not** `/g` (stateful `.test()` on shared objects).
-- No match → `error_category = 'unknown'` (set by the caller, not the table). Exec-timeout
-  → `'hanging_exec'` (caller-set).
+- No match → `error_category = 'unknown'` (set by the caller, not the table).
+  `hanging_exec` was caller-set too until Phase 7. Since data_acquisition `d8dc0ad` it is a
+  real production entry at **index 0**, matching only the `TIMED OUT (exit 124|SIGKILL, `
+  prefix that the exec wrappers write at the start of `err_msg` / `note.message`.
 - `phase` is **not** derived from the message; it is a caller-supplied constant (e.g.
   `remote_rsync`, `grab`) and is best-effort enriched from `stats.acquisition_history`.
 
@@ -35,23 +52,29 @@ Each entry carries: `error_type` (connection | key | credentials | file), `error
 **The vocabulary is TWO LAYERS since Phase 6:**
 
 1. **The production mirror** (`utils/classify/connection_regex.js`, verbatim from
-   `data_acquisition`) — **20 distinct `error_category` values** (an earlier "19" was never
-   counted and was wrong; corrected Phase 4). Never edited; always consulted first.
+   `data_acquisition`) — **21 distinct `error_category` values** in 28 entries (Phase 7
+   re-sync: +`hanging_exec`, +`host_key_unknown`, −`host_key_new`; it was 20 from Phase 4,
+   which corrected an uncounted "19"). Never edited; always consulted first.
 2. **The engine layer** (`utils/classify/engine_regexes.js`, engine-owned, Phase 6) —
    **9 categories**, consulted ONLY when the production table returns no match, so it can
    extend but never shadow or reinterpret a production decision. Every entry cites the
    producer code justifying its verdict (the F2 standard). Slugs never collide with the
-   production 20 (unit-enforced), and a no-collision sweep proves no engine pattern matches
+   production vocabulary (unit-enforced), and a no-collision sweep proves no engine pattern matches
    any production-covered text. Entries proven here are the future upstreaming proposal to
    `data_acquisition` (tracked open decision).
 
-Plus the two caller-set values (`unknown`, `hanging_exec`) = **31 total**. Category flags
+Plus the one caller-set value (`unknown`) = **31 total**. **Retired** (no longer emitted;
+may still sit on stored rows): `host_key_new`. data_acquisition retired it in BUG-023 /
+65b6da7 because it matched a known-hosts warning printed on every run and masked the real
+cause. The assessor treats a stored retired category as `unknown` (`RETIRED` in
+`rules.js`). Category flags
 are consistent across a category's multiple entries (verified; first-entry-wins is
 well-defined) and `test/assessor-rules.test.js` pins all counts so they cannot drift
 silently.
 
 | error_category | error_type | signal (abbrev) | flags |
 | --- | --- | --- | --- |
+| `hanging_exec` | connection | `^TIMED OUT \((exit 124|SIGKILL), ` (app-written exec-timeout prefix; index 0 so it beats the stale lftp error a timed-out run leaves behind) | |
 | `connection_timeout` | connection | "Connection timed out"; "Connection to <ip> port <p> timed out"; curl (28) timed out / failed to connect after N ms | |
 | `max_retries` | connection | "error: max-retries exceeded" | |
 | `session_timeout` | connection | "Timeout, server <ip> not responding" | |
@@ -61,9 +84,9 @@ silently.
 | `host_unreachable` | connection | ssh/scp/rsync "connect to host <ip> port <p>: No route to host" | |
 | `connection_refused` | connection | "Connection refused" | |
 | `host_key_changed` | key | "remote host identification has changed" | manual_intervention |
-| `host_key_new` | key | "Warning: Permanently added '<ip>' ... known hosts" | manual_intervention |
+| `host_key_unknown` | key | "No <type> host key is known for"; "Host key verification failed"; "sshpass: host public key is unknown"; the interactive "authenticity of host ... can't be established" / "Are you sure you want to continue connecting" prompt (stdout) | manual_intervention |
 | `key_exchange` | key | "Unable to negotiate with <ip> ..." | manual_intervention |
-| `credentials` | credentials | "Login failed" / "Login incorrect"; "Permission denied (publickey" | manual_intervention |
+| `credentials` | credentials | "Login failed" / "Login incorrect" / "sshpass: incorrect password"; "Permission denied (publickey" | manual_intervention |
 | `rsync_io_timeout` | connection | "rsync error: timeout in data send/receive" | |
 | `rsync_protocol_error` | connection | "error in rsync protocol data stream" | |
 | `permission_denied_partial` | file | "mget: Access failed: Permission denied" | manual_intervention, successful_acquisition |
@@ -73,7 +96,6 @@ silently.
 | `rsync_partial` | file | "rsync error: some files/attrs were not transferred" | successful_acquisition |
 | `file_missing` | file | "(scp|tar): No match" | manual_intervention |
 | `unknown` | (none) | NEITHER layer matched (caller-set fallback) | |
-| `hanging_exec` | (none) | exec timeout (caller-set) | |
 
 ### Engine layer (`engine_regexes.js`, Phase 6 — producer-evidence verdicts)
 
@@ -108,7 +130,8 @@ pattern or verdict exists.
 ## How incident-engine consumes it
 
 - **classify** (`domain/classify.js`) runs the two layers in order — production mirror
-  first, engine table only on a miss — and returns
+  first, engine table only on a miss — per text, over the classification-text fallback
+  chain (`classifyEvent`, Phase 7), and returns
   `{ error_category, error_type, manual_intervention, successful_acquisition }`, `unknown`
   only when BOTH miss.
 - **fingerprint** does **not** use the category directly; it hashes
@@ -135,8 +158,8 @@ pattern or verdict exists.
     human still drives the recommended action.
   - `manual_intervention: true` → **high** on both types (WARN lowers confidence to 0.75, not
     severity — see "What `type` does NOT mean" below).
-  - `error_type: connection` (10 categories — every transport fault, not just the four the
-    prompt named) → escalates on blast radius: **high** at ≥22 entities sharing the fingerprint
+  - `error_type: connection` (11 categories — every transport fault, not just the four the
+    prompt named; includes `hanging_exec` since Phase 7) → escalates on blast radius: **high** at ≥22 entities sharing the fingerprint
     (~10% of the live fleet), else **medium**. Both types; WARN only lowers confidence.
   - `error_type: file` without flags (`rsync_source_missing`) → **medium**.
   - `unknown` → **medium @ 0.3 for BOTH types, PERMANENTLY** ("unclassified — needs
@@ -149,8 +172,12 @@ pattern or verdict exists.
     the residual policy **permanent** (2026-07-17): an unrecognized message is
     conservatively actionable until a pattern or producer-evidence verdict exists. The
     "interim" language is retired and unit-swept absent from every reason string.
-  - `hanging_exec` → **medium** (both types); anything unrecognized → a documented
-    **medium @ 0.2** default that names itself in its reasons.
+  - `hanging_exec` → through the transport rule above since Phase 7 (it is a production
+    `connection` entry now): **medium** when localized, **high** at ≥22 entities. Until
+    Phase 7 it had its own rule (R2: always medium). A stored **retired** category
+    (`host_key_new`) → assessed as `unknown`, with the reason naming the retirement.
+    Anything unrecognized → a documented **medium @ 0.2** default that names itself in its
+    reasons.
 - `successful_acquisition=true` categories are the ones the recovery oracle
   (`stats.acquisition_history.successful_acquisition`) is expected to clear quickly.
 

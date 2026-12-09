@@ -5,6 +5,161 @@ Durable memory of what's been done and why. Newest entry at the top. Add an entr
 
 ---
 
+# Phase 7 — Classifier Re-sync + Wider Classification Text (reclassification sized, not run)
+
+Date: 2026-12-09
+
+Status: Implemented on `DEV`, unit-validated. **Not released** (`build-release.sh` is the owner's call). Codex review pending.
+
+Prompt: `prompts/prompt_7_classifier_resync_wider_text.txt` (brief from server-orchestrator-25, coordinated with data-acquisition-b9)
+
+Git Commit: see `git log` on `DEV` (Phase 7 commits)
+
+Review Artifacts:
+
+- Codex handoff: `notes/codex_handoff_phase_7.md`
+- Review results: pending
+
+## Goals
+
+- Re-sync the production mirror to byte-identical with data_acquisition.
+- Classify from `note.stderr` / `note.stdout` without re-keying incidents.
+- Size (not run) a re-classification of stored events; explain the low resolve rate.
+
+## Built
+
+- **Mirror re-sync** — `utils/classify/connection_regex.js` copied verbatim from
+  data_acquisition **DEV_docker `d8dc0ad`** (not `/opt`, which lags until the owner releases
+  data_acquisition; data-acquisition-b9 confirmed DEV_docker is the sync source). Five
+  commits were missing, not the three the brief listed: f044c75 (strict-checking
+  `host_key_unknown`), a61f231 (interactive-prompt `host_key_unknown`, BUG-022), 65b6da7
+  (retired `host_key_new`; `sshpass: incorrect password` → credentials, BUG-023), 0c77cdd
+  (`isAccessFailure` export), and d8dc0ad (`hanging_exec` at index 0, matching only the
+  `TIMED OUT (exit 124|SIGKILL, ` prefix). The sha256 is pinned in `test/classify.test.js`.
+- **`classifyEvent`** (`domain/classify.js`), used by `flatten.js`: classification text is a
+  FALLBACK chain `eventText → note.stderr → note.stdout`. The fingerprint still hashes
+  `eventText` only.
+- **Assessor agreement** (`RULES_VERSION` 2 → 3):
+  - `host_key_unknown` gets its own action.
+  - `host_key_new` is `RETIRED`: assessed as `unknown`, and the reason names the
+    retirement. Without this, a dormant row would fall to the R3 default, whose
+    "add an assessor rule" action misdirects.
+  - `hanging_exec` is no longer caller-set and resolves through R6 by its taxonomy flags.
+  - New guard test: every live taxonomy category must have its own action, never the
+    generic one. `host_key_unknown` would have tripped it.
+- **`integration/reclassify_dryrun.js`** — a READ ONLY transaction that sizes a backfill.
+
+## Schema Facts Confirmed (live DB `dev`, 2026-12-09, read-only)
+
+- `incidents.error_events`: 81,852 rows in total (seeded 2026-12-04 with the production
+  backlog; live materialize since 2026-12-07). 32,894 rows are `unknown` by `inserted_at`
+  over 7 days; the brief's 21,512 used a different window column.
+- The exec catch WARNs (`exec_list_dirs` 7,228/7d, `exec_hhm_data_grab` 2,932/7d) carry
+  **no** err_msg / message / txt / skip_reason. Their `eventText` is `''`, and their only
+  text is in `note.stderr` / `note.stdout`. hhm_rpp_* events carry neither field.
+- `stats.acquisition_history` in `dev` starts 2026-12-07 and covers 36 systems. Of the 112
+  entities with open data_acquisition incidents, 4 have any history and **0** have a
+  success.
+
+## Important Decisions
+
+### Wider classification text, FP_VERSION unchanged (brief item 2)
+
+Decision: classify from `eventText → note.stderr → note.stdout` (fallback); keep
+`FP_VERSION = 1`.
+
+Reason:
+- `error_category` is not in the fingerprint, so widening classification re-keys nothing.
+- Bumping `fp_version` would re-key all ~470 open incidents: old rows would go stale,
+  new rows would open with no history, and recurrence/state continuity would be lost with
+  no grouping gain.
+- Putting stderr *into* the fingerprint would also explode cardinality. stderr is a
+  4096-char tail with file lists (`mget: Access failed: No such file (TubeSpits.csv)`) and
+  per-run variance that `normalize` does not scrub.
+- Fallback rather than concatenation: a concatenation lets a stderr pattern higher in the
+  table override a category the eventText already earned. The fallback is **strictly
+  additive** (unit-enforced), which also keeps any backfill scoped to `unknown` rows.
+
+Tradeoff: an empty-eventText (fingerprint, entity) group could in principle mix categories
+run to run. Measured: 0 of 562 groups mixed after re-classification (1 of 114 fingerprints
+is mixed *across* entities, which is harmless at incident grain). The aggregate refresh is
+unchanged, and the measurement is recorded in `utils/db/queries/incidents.js`.
+
+### `hanging_exec` resolves through R6, not a special case
+
+Decision: retire R2's special case; `hanging_exec` (error_type `connection`, no flags)
+resolves through the transport rule.
+
+Reason: the file's own rule 2 says derive severity from the taxonomy and never hand-list
+slugs. The flags mirror data_acquisition's own hanging_exec online-queue record.
+
+Tradeoff: one behaviour change. A timeout wave on ≥22 entities is now **high** (it was
+always medium); confidence follows R6 (0.8/0.6, was 0.5/0.4). Localized timeouts are
+unchanged at medium. Flagged for the owner.
+
+## Reclassification of stored events — SIZED, NOT RUN (brief item 3; owner decision)
+
+From `integration/reclassify_dryrun.js` (READ ONLY), 2026-12-09:
+
+- Events: **10,418** of 81,852 would change (86 entities).
+  - unknown → max_retries: 7,661 (exec_list_dirs 7,228; exec_hhm_data_grab 433)
+  - unknown → connection_timeout: 2,491
+  - host_key_new → unknown: 258; → rsync_partial: 6; → rsync_io_timeout: 1
+  - unknown → file_missing: 1
+  - 22,741 stay `unknown`, nearly all hhm_rpp_philips, which is out of scope.
+- Incidents: **86** of 562 would change category (79 open, 7 resolved).
+  - Biggest group: 61 open `unknown` → `max_retries`.
+  - Severity: **75 open medium → high**, because exec_list_dirs max_retries spans ≥22
+    entities and hits the blast-radius rule. Also 6 resolved medium → high, 4 open high →
+    medium, and 1 resolved high → info.
+- Category semantics: an incident's category **follows its newest event** (the
+  newest-representative refresh in the aggregate), not first-set. So incidents still
+  receiving events converge with no backfill. Only **5** of the 86 have been seen within
+  24h; **81** are dormant, mostly seed-era rows from 2026-12-01..04.
+- Without a backfill, those dormant rows stale-close within `STALE_AFTER_DAYS` (7) unless
+  they recur. Once data_acquisition releases, `exec_list_dirs` WARNs carry `note.message`,
+  so their eventText becomes non-empty: **new fingerprints, new incidents** (a producer
+  change, not an FP bump), and the old empty-text incidents go stale. A backfill therefore
+  mainly corrects history and the next ≤7 days of open rows.
+
+## Resolve rate (brief item 4 — report only)
+
+Open 468 / resolved 94 (49 auto_recovery, 45 stale) of 562 on 2026-12-09. The low count is
+**expected behaviour for this DB, not an engine gap**:
+
+- hhm_rpp_ge / hhm_rpp_philips: 298 open. By design (`ORACLE_SCOPED_APPS`), these can only
+  close as `stale`, and 265 were seen within 24h. These problems are still occurring.
+- data_acquisition: 170 open. 159 sit on entities with **no** success in `dev`'s
+  `acquisition_history` (it starts 2026-12-07, 36 systems; the seed copied
+  `util.app_run_logs` but not `acquisition_history`). So they can only close as `stale`,
+  and their `last_seen` is 1–7 days old: they close 2026-12-09..11 unless they recur.
+- In production the oracle covers those entities. The structural limit to note is that a
+  daily-recurring hhm_rpp status warning never resolves, because only silence closes it.
+
+## Validation
+
+- `docker run --rm -v "$PWD":/w -w /w node:lts node --test` → **226/226 pass** (was 208 at
+  the start of the phase; +18).
+- Dry run executed live (READ ONLY). Live assess / parity runs were **not** done: the svc
+  cron runs the v2 release against the same DB, so a v3 run from the dev tree would flip
+  `assessor_version` back and forth and write rows the owner has not approved. Run them
+  after release.
+
+## Follow-Up Tasks (owner)
+
+- Approve or decline the backfill of stored `unknown` / `host_key_new` rows. Sizing is
+  above; there is no script yet, by design.
+- Decide `tunnel_not_found` severity. data_acquisition reads it as diagnostic only:
+  `resetTunnels()` has long been commented out, and `util.ip_sec` looks stale. It is
+  currently high via `manual_intervention` (one `__global__` incident, ~6k
+  occurrences/day).
+- CLAUDE.md still says "Nothing is built yet" / "Next planned work is Phase 1". It needs
+  correcting, with the owner's go-ahead.
+- Release both apps (`build-release.sh`). incident-engine first is safe: the
+  hanging_exec entry only matches text data_acquisition emits after its own release.
+
+---
+
 # Infra — Schedule `run` in the svc crontab at :02/:32; first-run-after-a-gap sizing
 
 Date: 2026-10-30

@@ -1,0 +1,51 @@
+Phase 7 - Classifier re-sync + wider classification text (+ reclassification sizing)
+
+Origin:
+Brief from the server orchestrator (server-orchestrator-25, 2026-12-09), coordinated with
+data_acquisition (data-acquisition-b9). Findings: ~21.5k of ~53.5k 7-day error_events
+'unknown'; the production mirror no longer verbatim; note.stderr ignored by classification.
+
+Goal:
+Bring the production mirror back to byte-identical with data_acquisition and let
+classification read the command output the exec catch paths log in note.stderr /
+note.stdout. Keep the fingerprint (FP_VERSION 1) unchanged, and size, but DO NOT run,
+a re-classification of stored events.
+
+Scope:
+- utils/classify/connection_regex.js: verbatim copy of data_acquisition DEV_docker
+  util/tools/connection_regex.js (f044c75, a61f231, 65b6da7, 0c77cdd, and d8dc0ad, which
+  adds hanging_exec at index 0). Pin the bytes by sha256 in a unit test.
+- domain/classify.js: classifyEvent(event, text) - FALLBACK chain eventText -> note.stderr
+  -> note.stdout; first recognized text wins; strictly additive (a recognized eventText is
+  never overridden). jobs/materialize/flatten.js uses it. eventText / fingerprint untouched.
+- domain/assessor/rules.js: make the rules agree with the re-synced taxonomy -
+  host_key_unknown action; host_key_new RETIRED (assessed as unknown, reason names it);
+  hanging_exec no longer caller-set (it now resolves through the transport rule by
+  taxonomy flags); RULES_VERSION -> 3.
+- integration/reclassify_dryrun.js: READ ONLY transaction; sizes event / fingerprint /
+  incident / severity changes of re-classifying stored rows.
+- docs/error-taxonomy.md, contract comments, PHASE_LOG, PROMPTS, Codex handoff.
+
+Non-goals (explicit):
+- NO backfill / rewrite of incidents.error_events or incidents.incidents (owner's decision).
+- NO schema, role or grant change. NO build-release.sh. NO push to main.
+- NO FP_VERSION bump; normalize.js and eventText untouched.
+- NO change to severity policy beyond what the re-sync forces (tunnel_not_found's
+  severity is an open owner decision, not decided here).
+- hhm_rpp_philips's ambiguous texts stay 'unknown' (fix is in that producer, later).
+- Editing CLAUDE.md is the owner's call (a peer request cannot authorize it).
+
+Validation:
+- docker run --rm -v "$PWD":/w -w /w node:lts node --test
+- RUN_USER=<you> docker compose run --rm app node integration/reclassify_dryrun.js
+- Live assess/parity runs happen after the owner releases (the svc cron runs the v2 release
+  against the same DB; a v3 run from the dev tree would oscillate assessor_version).
+
+Review questions:
+- Is the fallback (vs concatenation) the right precedence? Is "strictly additive" enforced?
+- Does any (fingerprint, entity) group become mixed-category (the aggregate's
+  newest-representative refresh assumes not)?
+- Is routing hanging_exec through R6 (high at >= 22 entities) acceptable vs the old
+  always-medium R2?
+- Does RETIRED correctly keep a dormant host_key_new incident from the misdirecting R3
+  default?
