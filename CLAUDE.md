@@ -41,10 +41,15 @@ that column detoasts expensively) and needs **no changes to the other apps**. Th
 contract is in `/opt/apps/ops-dashboard/docs/logging-schema.md`; **verify column types
 against the live DB before relying on them.**
 
-The deterministic classifier this app reuses already exists in production:
-`/opt/apps/data_acquisition/util/tools/connection_regex.js` — an ordered, first-match-wins
-regex table mapping raw error text to a stable `error_category`. Its vocabulary is
-mirrored in `docs/error-taxonomy.md`.
+The deterministic classifier this app reuses is data_acquisition's
+`util/tools/connection_regex.js` — an ordered, first-match-wins regex table mapping raw
+error text to a stable `error_category`. The source of truth is the data_acquisition
+**dev tree** (`~/apps/data_acquisition`, branch `DEV_docker`), not the `/opt` release
+copy, which lags until data_acquisition is released. It is copied **verbatim** to
+`utils/classify/connection_regex.js` (never edited; sha256 pinned in
+`test/classify.test.js`). This app's own patterns live in
+`utils/classify/engine_regexes.js`, consulted only when the copied table has no match.
+The vocabulary is documented in `docs/error-taxonomy.md`.
 
 ## This app is a WRITER (unlike ops-dashboard)
 

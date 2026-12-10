@@ -9,7 +9,7 @@ Durable memory of what's been done and why. Newest entry at the top. Add an entr
 
 Date: 2026-12-09
 
-Status: Implemented on `DEV`, unit-validated. **Not released** (`build-release.sh` is the owner's call). Codex review pending.
+Status: **Released** — `f4edb61` at 2026-12-10 15:46:12Z, together with data_acquisition `aba17f8`. Verified by the orchestrator: the release classifier is byte-identical to data_acquisition's, and the 16:02 run wrote 620 incidents at `assessor_version` 5. Implemented on `DEV` and unit-validated 2026-12-09; the follow-ups below landed 2026-12-10. Codex review pending.
 
 Prompt: `prompts/prompt_7_classifier_resync_wider_text.txt` (brief from server-orchestrator-25, coordinated with data-acquisition-b9)
 
