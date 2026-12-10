@@ -20,8 +20,8 @@ Review Artifacts:
 - Codex handoff: `notes/codex_handoff_phase_7.md`
 - Review results: `notes/review_results_phase_7.md` (round 1, 2026-12-10). 4 findings: 3 fixed on
   `DEV` (aggregate keeps the newest recognized category; dry run re-classifies every row and
-  orders by microseconds). 1 is producer-side and open: `slow_pull` is also emitted on the
-  failure path. **The aggregate fix is not released.**
+  orders by microseconds). 1 is producer-side: `slow_pull` is also emitted on the failure path.
+  data_acquisition will emit it on the success path only; nothing to change here. **The aggregate fix is not released.**
 
 ## Goals
 
