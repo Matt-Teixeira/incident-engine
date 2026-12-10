@@ -14,11 +14,14 @@
 //   2. fingerprints: how many (fingerprint, entity) groups would hold MORE THAN
 //      ONE category (the aggregate's newest-representative refresh is only
 //      unambiguous for single-category groups; see utils/db/queries/incidents.js).
-//   3. incidents: simulating the aggregate's representative choice (newest by
-//      COALESCE(dt, inserted_at), run_id, event_ord), how many incidents would
-//      change category / category_source / severity, split by state, and how
-//      many of those would converge ANYWAY without a backfill (a newer event
-//      arrives and the refresh rewrites category) vs stay as they are (dormant).
+//   3. incidents: simulating the aggregate's category choice — the newest
+//      RECOGNIZED event of the group by (COALESCE(dt, inserted_at), run_id,
+//      event_ord), the rule since the Phase 7 Codex review — how many incidents
+//      would change category / category_source, split by state, and how many of
+//      those would converge ANYWAY without a backfill (a newer event arrives) vs
+//      stay as they are (dormant). Severity is tallied SEPARATELY over every
+//      incident, so a change driven only by the current rules (not by a new
+//      category) is counted too.
 //
 // IT WRITES NOTHING. The whole run is one READ ONLY transaction; any write
 // would fail at the database. A backfill of stored rows is the OWNER's
@@ -26,8 +29,14 @@
 //
 // LIMITS OF THE SEVERITY SIMULATION: the dossier is rebuilt from the stored
 // incident row (type, entity_count over incidents) with the simulated
-// category; an incident whose simulated category is still 'unknown' keeps its
-// stored category/category_source (the oracle corroboration is not re-run).
+// category; an incident with no recognized event keeps its stored
+// oracle-sourced category (the oracle corroboration is not re-run).
+//
+// Phase 7 Codex review fixes: EVERY stored raw_event is re-classified (the
+// mirror update can move a previously recognized row, e.g. "sshpass: incorrect
+// password" + "Broken pipe" was connection_reset and is now credentials), and
+// the event order uses microsecond timestamps from SQL (a JS Date truncates to
+// milliseconds, which can tie two events PostgreSQL orders).
 "use strict";
 
 const pgp = require("pg-promise");
@@ -49,17 +58,15 @@ const table = (title, map, limit = 40) => {
 
 async function main() {
   await db.tx({ mode: READ_ONLY }, async (t) => {
-    // Every event: the stored category plus what the representative choice needs.
-    // raw_event is fetched ONLY where re-classification could change something:
-    // classifyEvent is strictly additive (a recognized eventText keeps its
-    // category, unit-enforced), so only 'unknown' rows and rows carrying a
-    // category the mirror no longer emits can move.
+    // Every event, with its raw_event (all of them: ~50 MB live, 2026-12-10).
+    // ts_us = microseconds since epoch as TEXT (pg returns bigint as a string),
+    // compared as BigInt — the aggregate's own precision.
     const events = await t.any(`
       SELECT fingerprint, entity, src_app_name, func, error_category,
-             COALESCE(dt, inserted_at) AS ts, run_id, event_ord,
-             CASE WHEN error_category = 'unknown' OR error_category = 'host_key_new'
-                  THEN raw_event END AS raw_event
+             (extract(epoch FROM COALESCE(dt, inserted_at)) * 1000000)::bigint::text AS ts_us,
+             run_id::text AS run_id, event_ord, raw_event
       FROM incidents.error_events`);
+    for (const e of events) e.ts_us = BigInt(e.ts_us);
     const incidents = await t.any(`
       SELECT id, fingerprint, entity, category, category_source, type, state,
              severity, last_seen
@@ -75,18 +82,16 @@ async function main() {
     let stillUnknown = 0;
     let unknownBefore = 0;
     for (const e of events) {
-      e.new_category = e.error_category;
-      if (e.raw_event) {
-        e.new_category = classifyEvent(e.raw_event).error_category;
-        if (e.error_category === "unknown") unknownBefore++;
-        if (e.new_category !== e.error_category) {
-          changed++;
-          changedEntities.add(e.entity);
-          inc(transitions, `${e.error_category} → ${e.new_category}`);
-          inc(byProducer, `${e.src_app_name} / ${e.func} → ${e.new_category}`);
-        } else if (e.new_category === "unknown") {
-          stillUnknown++;
-        }
+      e.new_category = classifyEvent(e.raw_event || {}).error_category;
+      e.raw_event = null; // free it: only the categories are needed below
+      if (e.error_category === "unknown") unknownBefore++;
+      if (e.new_category !== e.error_category) {
+        changed++;
+        changedEntities.add(e.entity);
+        inc(transitions, `${e.error_category} → ${e.new_category}`);
+        inc(byProducer, `${e.src_app_name} / ${e.func} → ${e.new_category}`);
+      } else if (e.new_category === "unknown") {
+        stillUnknown++;
       }
     }
     console.log(`# reclassify dry run — ${new Date(now).toISOString()} (READ ONLY)`);
@@ -98,22 +103,22 @@ async function main() {
     table("changed events by producer / func → new category", byProducer);
 
     // ---- 2. mixed-category (fingerprint, entity) groups --------------------
-    const groups = new Map(); // key → { before:Set, after:Set, rep }
+    // the aggregate's total order: ts DESC, run_id DESC, event_ord DESC
+    // (canonical lowercase uuid text orders like PostgreSQL's uuid type)
+    const newer = (e, r) =>
+      !r ||
+      e.ts_us > r.ts_us ||
+      (e.ts_us === r.ts_us && (e.run_id > r.run_id || (e.run_id === r.run_id && e.event_ord > r.event_ord)));
+    const groups = new Map(); // key → { before:Set, after:Set, verdict }
     for (const e of events) {
       const key = `${e.fingerprint}|${e.entity}`;
       let g = groups.get(key);
-      if (!g) groups.set(key, (g = { before: new Set(), after: new Set(), rep: null }));
+      if (!g) groups.set(key, (g = { before: new Set(), after: new Set(), verdict: null }));
       g.before.add(e.error_category);
       g.after.add(e.new_category);
-      // the aggregate's representative: ts DESC, run_id DESC, event_ord DESC
-      const r = g.rep;
-      if (
-        !r ||
-        e.ts > r.ts ||
-        (+e.ts === +r.ts && (e.run_id > r.run_id || (e.run_id === r.run_id && e.event_ord > r.event_ord)))
-      ) {
-        g.rep = e;
-      }
+      // the newest RECOGNIZED event after re-classification: the aggregate's
+      // category source (utils/db/queries/incidents.js verdict CTE)
+      if (e.new_category !== "unknown" && newer(e, g.verdict)) g.verdict = e;
     }
     let mixedBefore = 0;
     let mixedAfter = 0;
@@ -148,6 +153,8 @@ async function main() {
     for (const i of incidents) inc(entityCount, i.fingerprint);
     const catChange = new Map();
     const sevChange = new Map();
+    let sevChanged = 0;
+    let sevChangedSameCategory = 0;
     const byState = new Map();
     let incChanged = 0;
     let openChanged = 0;
@@ -161,33 +168,38 @@ async function main() {
         noL0++;
         continue;
       }
-      const repNew = g.rep.new_category;
-      // Representative unknown before AND after: nothing new is learned, the
-      // stored (possibly oracle-corroborated) row stands. Representative that
-      // DROPS to unknown (a retired category, e.g. host_key_new): the refresh
-      // would write 'unknown' — the oracle MAY then corroborate it, which this
-      // simulation does not re-run (counted separately below).
-      let newCategory = repNew;
+      // A recognized event → its category, from the classifier. None: the
+      // group is all 'unknown' — an oracle-sourced stored category stands
+      // (corroboration is not re-run); anything else becomes 'unknown'
+      // (counted: the oracle MAY corroborate it, not simulated).
+      let newCategory = "unknown";
       let newSource = "classifier";
-      if (repNew === "unknown" && g.rep.error_category === "unknown") {
+      if (g.verdict) {
+        newCategory = g.verdict.new_category;
+      } else if (i.category_source === "oracle") {
         newCategory = i.category;
         newSource = i.category_source;
-      } else if (repNew === "unknown") {
+      } else if (i.category !== "unknown") {
         droppedToUnknown++;
       }
-      if (newCategory === i.category && newSource === i.category_source) continue;
-      incChanged++;
       const state = i.state || "(null)";
-      inc(byState, state);
-      if (state === "open") openChanged++;
-      inc(catChange, `${i.category} [${i.category_source}] → ${newCategory} [${newSource}]  (${state})`);
+      const categoryChanged = newCategory !== i.category || newSource !== i.category_source;
       const res = await assess({
         category: newCategory,
         category_source: newSource,
         type: i.type,
         entity_count: entityCount.get(i.fingerprint),
       });
-      if (res.severity !== i.severity) inc(sevChange, `${i.severity} → ${res.severity}  (${state})`);
+      if (res.severity !== i.severity) {
+        sevChanged++;
+        if (!categoryChanged) sevChangedSameCategory++;
+        inc(sevChange, `${i.severity} → ${res.severity}  (${state})${categoryChanged ? "" : "  [rules only]"}`);
+      }
+      if (!categoryChanged) continue;
+      incChanged++;
+      inc(byState, state);
+      if (state === "open") openChanged++;
+      inc(catChange, `${i.category} [${i.category_source}] → ${newCategory} [${newSource}]  (${state})`);
       if (now - new Date(i.last_seen).getTime() <= ACTIVE_WITHIN_MS) converge++;
       else dormant++;
     }
@@ -196,7 +208,8 @@ async function main() {
     console.log(`incidents that would change:  ${incChanged} (open: ${openChanged})`);
     console.log(`  … still receiving events (last_seen < 24h; converge WITHOUT a backfill on next event): ${converge}`);
     console.log(`  … dormant (keep the old category unless backfilled):                                ${dormant}`);
-    console.log(`  … of the changed, representative DROPS to unknown (oracle corroboration not simulated): ${droppedToUnknown}`);
+    console.log(`  … of the changed, no recognized event left → unknown (oracle corroboration not simulated): ${droppedToUnknown}`);
+    console.log(`incidents whose severity would change: ${sevChanged} (${sevChangedSameCategory} with the SAME category — rules only)`);
     table("changed incidents by state", byState);
     table("incident category transitions", catChange);
     table("incident severity transitions (simulated assess)", sevChange);

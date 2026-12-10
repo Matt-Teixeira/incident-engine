@@ -53,6 +53,37 @@
 
 const { SYS_ENRICH_CTE, FINAL_CATEGORY_EXPR, CATEGORY_SOURCE_EXPR } = require("./enrichment");
 
+// The representative order guard: THIS batch's representative outranks the
+// stored one in the global total order (ts, run_id). last_seen == the
+// representative's ts (see rep_event), so (last_seen, sample_run_id) is that key.
+const NEWER_REP = `(EXCLUDED.last_seen > inc.last_seen OR (EXCLUDED.last_seen = inc.last_seen AND EXCLUDED.sample_run_id > inc.sample_run_id))`;
+
+// "A category our own classifier recognized" — the only kind of category that
+// is evidence about the incident (unknown is the absence of a verdict; an
+// oracle category is not about this incident, Phase 4 review HIGH).
+const RECOGNIZED = (t) => `(${t}.category_source = 'classifier' AND ${t}.category <> 'unknown')`;
+
+// When the (category, category_source, error_type) trio refreshes (Phase 7
+// Codex review, medium): a newer representative still refreshes it, EXCEPT
+// that a batch with no recognized evidence never overwrites a stored
+// recognized category — 'unknown' says nothing about whether the recognized
+// problem cleared (live shape: two empty-text exec_list_dirs WARNs, one with
+// "sshpass: incorrect password" in stderr = credentials/high, one with
+// unrecognized stderr = unknown/medium). And recognized evidence always
+// replaces a stored unrecognized/oracle category, whatever the order, so a
+// late-arriving older batch cannot leave a group at unknown when it holds a
+// verdict.
+//
+// RESIDUAL (documented, not built): with two DIFFERENT recognized categories
+// in one group arriving out of ts order, incremental aggregation can keep the
+// older verdict where a full rebuild picks the newer. Exact convergence needs
+// the verdict's own sort key stored on the incident (a schema change). Live
+// exposure: 0 of 562 groups mixed at all (Phase 7 dry run).
+const CATEGORY_REFRESH = `(
+    (${NEWER_REP} AND (${RECOGNIZED("EXCLUDED")} OR NOT ${RECOGNIZED("inc")}))
+    OR (${RECOGNIZED("EXCLUDED")} AND NOT ${RECOGNIZED("inc")})
+  )`;
+
 // $1 = watermark (exclusive lower bound), $2 = snapshot (inclusive upper).
 const UPSERT_INCIDENTS_SQL = `
 WITH batch AS (
@@ -117,7 +148,7 @@ agg AS (
   FROM batch
   GROUP BY fingerprint, entity
 ),
-rep AS (
+rep_event AS (
   -- one representative event per (fingerprint, entity): the GLOBAL total order
   -- (ts DESC, run_id DESC, event_ord DESC). All-DESC so it matches the ON
   -- CONFLICT refresh guard below, which compares (last_seen, sample_run_id):
@@ -131,6 +162,30 @@ rep AS (
     error_category, error_type, type, func
   FROM batch
   ORDER BY fingerprint, entity, ts DESC, run_id DESC, event_ord DESC
+),
+verdict AS (
+  -- the NEWEST RECOGNIZED classifier verdict per (fingerprint, entity) in this
+  -- batch, same total order as rep (Phase 7 Codex review, medium). The
+  -- representative stays the newest event for samples/timestamps; the
+  -- category comes from here when the batch holds any recognized event, so a
+  -- newer 'unknown' event cannot erase it. category and error_type travel
+  -- together (one fact).
+  SELECT DISTINCT ON (fingerprint, entity)
+    fingerprint, entity, error_category AS v_category, error_type AS v_error_type
+  FROM batch
+  WHERE error_category <> 'unknown'
+  ORDER BY fingerprint, entity, ts DESC, run_id DESC, event_ord DESC
+),
+rep AS (
+  -- rep_event with the category trio taken from the newest recognized verdict
+  -- when there is one; otherwise the representative's own ('unknown'), which
+  -- the oracle may then corroborate (enrichment.js reads rep.error_category).
+  SELECT r.fingerprint, r.entity, r.run_id, r.system_id, r.msg,
+         COALESCE(v.v_category, r.error_category) AS error_category,
+         COALESCE(v.v_error_type, r.error_type) AS error_type,
+         r.type, r.func
+  FROM rep_event r
+  LEFT JOIN verdict v USING (fingerprint, entity)
 ),
 ${SYS_ENRICH_CTE},
 enriched AS (
@@ -183,25 +238,21 @@ ON CONFLICT (fingerprint, entity) DO UPDATE SET
   -- the chosen sample INDEPENDENT of batch arrival order, so incremental
   -- aggregation and a full rebuild land on the same representative for identical
   -- L0 data (Phase 3 review, low finding). last_seen == the representative's ts
-  -- (see rep), so (last_seen, sample_run_id) is exactly that sort key.
-  -- NOTE (re-review, low): refreshing category on the newest representative
-  -- means a newer 'unknown'-classified event of the SAME fingerprint could
-  -- overwrite a confident category. Safe in practice only because a fingerprint
-  -- is single-category (Phase 2: 0 mixed-category fingerprints live -- classify
-  -- is deterministic on eventText and the category keywords survive normalize).
-  -- If a future taxonomy change ever makes a fingerprint mixed-category, prefer a
-  -- confident category over 'unknown' here.
-  -- Phase 7 re-measure: classification now reads note.stderr/note.stdout as a
-  -- fallback (classifyEvent), which the fingerprint does NOT hash — so an
-  -- (fingerprint, entity) group CAN now hold more than one category in principle
-  -- (empty-eventText exec WARNs whose stderr differs run to run). Live dry run
-  -- (integration/reclassify_dryrun.js, 2026-12-09): 0 of 562 (fingerprint, entity)
-  -- groups mixed after re-classification, 1 of 114 fingerprints mixed ACROSS
-  -- entities (harmless here — this refresh is per (fingerprint, entity)). The
-  -- refresh is left unchanged; re-run the dry run when the mix question returns.
-  sample_run_id  = CASE WHEN EXCLUDED.last_seen > inc.last_seen OR (EXCLUDED.last_seen = inc.last_seen AND EXCLUDED.sample_run_id > inc.sample_run_id) THEN EXCLUDED.sample_run_id  ELSE inc.sample_run_id  END,
-  sample_message = CASE WHEN EXCLUDED.last_seen > inc.last_seen OR (EXCLUDED.last_seen = inc.last_seen AND EXCLUDED.sample_run_id > inc.sample_run_id) THEN EXCLUDED.sample_message ELSE inc.sample_message END,
-  category       = CASE WHEN EXCLUDED.last_seen > inc.last_seen OR (EXCLUDED.last_seen = inc.last_seen AND EXCLUDED.sample_run_id > inc.sample_run_id) THEN EXCLUDED.category       ELSE inc.category       END,
+  -- (see rep_event), so (last_seen, sample_run_id) is exactly that sort key.
+  -- CATEGORY (Phase 7 Codex review, medium): the old NOTE here warned that a
+  -- newer 'unknown' event could overwrite a confident category, and that the
+  -- fix was to prefer a confident category. Since Phase 7 classification reads
+  -- note.stderr/note.stdout, which the fingerprint does not hash, a
+  -- (fingerprint, entity) group CAN hold more than one category, so the fix is
+  -- built: the batch's category comes from its newest RECOGNIZED event (the
+  -- verdict CTE), and CATEGORY_REFRESH keeps a stored recognized category
+  -- against a batch that has none. Samples, func and timestamps still follow
+  -- the plain newest representative.
+  sample_run_id  = CASE WHEN ${NEWER_REP} THEN EXCLUDED.sample_run_id  ELSE inc.sample_run_id  END,
+  sample_message = CASE WHEN ${NEWER_REP} THEN EXCLUDED.sample_message ELSE inc.sample_message END,
+  -- category / category_source / error_type: CATEGORY_REFRESH, not the plain
+  -- representative guard (Phase 7 Codex review, medium — see its definition).
+  category       = CASE WHEN ${CATEGORY_REFRESH} THEN EXCLUDED.category       ELSE inc.category       END,
   -- MUST use the identical guard to the category refresh directly above: the two
   -- are one fact split across two columns, and a refresh that moved one without
   -- the other would label a classifier category 'oracle' (or worse, vice versa —
@@ -210,8 +261,8 @@ ON CONFLICT (fingerprint, entity) DO UPDATE SET
   -- literal, so a markdown backtick terminates the string and breaks require() —
   -- invisible to node --test, which never loads this file. Phase 3 hit this; so
   -- did Phase 4's review-fix round, right here.)
-  category_source = CASE WHEN EXCLUDED.last_seen > inc.last_seen OR (EXCLUDED.last_seen = inc.last_seen AND EXCLUDED.sample_run_id > inc.sample_run_id) THEN EXCLUDED.category_source ELSE inc.category_source END,
-  error_type     = CASE WHEN EXCLUDED.last_seen > inc.last_seen OR (EXCLUDED.last_seen = inc.last_seen AND EXCLUDED.sample_run_id > inc.sample_run_id) THEN EXCLUDED.error_type     ELSE inc.error_type     END,
+  category_source = CASE WHEN ${CATEGORY_REFRESH} THEN EXCLUDED.category_source ELSE inc.category_source END,
+  error_type     = CASE WHEN ${CATEGORY_REFRESH} THEN EXCLUDED.error_type     ELSE inc.error_type     END,
   -- type is NOT guarded by the representative order like the fields above, and
   -- deliberately so: it is FINGERPRINT-INVARIANT (type is inside the
   -- fingerprint), so every batch's representative necessarily carries the same
@@ -220,7 +271,7 @@ ON CONFLICT (fingerprint, entity) DO UPDATE SET
   -- backfill found no surviving L0 rows for its fingerprint) is filled in by the
   -- next batch that touches it, and a non-null value is never overwritten.
   type           = COALESCE(inc.type, EXCLUDED.type),
-  func           = CASE WHEN EXCLUDED.last_seen > inc.last_seen OR (EXCLUDED.last_seen = inc.last_seen AND EXCLUDED.sample_run_id > inc.sample_run_id) THEN EXCLUDED.func            ELSE inc.func            END,
+  func           = CASE WHEN ${NEWER_REP} THEN EXCLUDED.func            ELSE inc.func            END,
   updated_at = clock_timestamp()
 -- xmax = 0 on a freshly inserted tuple, non-zero on a conflict-updated one:
 -- lets the job report inserted vs updated without a second query.

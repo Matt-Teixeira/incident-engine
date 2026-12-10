@@ -9,7 +9,7 @@ Durable memory of what's been done and why. Newest entry at the top. Add an entr
 
 Date: 2026-12-09
 
-Status: **Released** — `f4edb61` at 2026-12-10 15:46:12Z, together with data_acquisition `aba17f8`. Verified by the orchestrator: the release classifier is byte-identical to data_acquisition's, and the 16:02 run wrote 620 incidents at `assessor_version` 5. Implemented on `DEV` and unit-validated 2026-12-09; the follow-ups below landed 2026-12-10. Codex review pending.
+Status: **Released** — `f4edb61` at 2026-12-10 15:46:12Z, together with data_acquisition `aba17f8`. Verified by the orchestrator: the release classifier is byte-identical to data_acquisition's, and the 16:02 run wrote 620 incidents at `assessor_version` 5. Implemented on `DEV` and unit-validated 2026-12-09; the follow-ups below landed 2026-12-10. Codex round 1 done: 3 findings fixed on `DEV` (not yet released), 1 producer-side and open; see `notes/review_results_phase_7.md`.
 
 Prompt: `prompts/prompt_7_classifier_resync_wider_text.txt` (brief from server-orchestrator-25, coordinated with data-acquisition-b9)
 
@@ -18,7 +18,10 @@ Git Commit: see `git log` on `DEV` (Phase 7 commits)
 Review Artifacts:
 
 - Codex handoff: `notes/codex_handoff_phase_7.md`
-- Review results: pending
+- Review results: `notes/review_results_phase_7.md` (round 1, 2026-12-10). 4 findings: 3 fixed on
+  `DEV` (aggregate keeps the newest recognized category; dry run re-classifies every row and
+  orders by microseconds). 1 is producer-side and open: `slow_pull` is also emitted on the
+  failure path. **The aggregate fix is not released.**
 
 ## Goals
 

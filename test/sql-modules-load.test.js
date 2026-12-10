@@ -93,6 +93,36 @@ test("the aggregate upsert is still structurally intact", async (t) => {
   });
 });
 
+test("the aggregate keeps a recognized category against newer unknown events (Phase 7 Codex review)", async (t) => {
+  const { UPSERT_INCIDENTS_SQL: sql } = require("../utils/db/queries/incidents");
+  const setClause = (col) => {
+    const m = sql.match(new RegExp(`\\n  ${col}\\s*= CASE WHEN ([\\s\\S]*?) THEN EXCLUDED\\.${col}`));
+    assert.ok(m, `no guarded SET clause for ${col}`);
+    return m[1];
+  };
+
+  await t.test("the batch category comes from the newest RECOGNIZED event", () => {
+    assert.match(sql, /verdict AS \(/);
+    assert.match(sql, /WHERE error_category <> 'unknown'/);
+    assert.match(sql, /COALESCE\(v\.v_category, r\.error_category\) AS error_category/);
+    assert.match(sql, /COALESCE\(v\.v_error_type, r\.error_type\) AS error_type/);
+  });
+
+  await t.test("category, category_source and error_type share ONE refresh guard that checks recognition", () => {
+    const guards = ["category", "category_source", "error_type"].map(setClause);
+    assert.equal(new Set(guards).size, 1, "the category trio must refresh together");
+    assert.match(guards[0], /inc\.category_source = 'classifier' AND inc\.category <> 'unknown'/);
+  });
+
+  await t.test("samples and func still follow the plain newest representative", () => {
+    for (const col of ["sample_run_id", "sample_message", "func"]) {
+      const g = setClause(col);
+      assert.doesNotMatch(g, /category/, `${col} must not depend on recognition`);
+      assert.match(g, /EXCLUDED\.last_seen > inc\.last_seen/);
+    }
+  });
+});
+
 test("the recovery lookup admits only provenance-linked evidence", async (t) => {
   const { RECOVERY_SQL, ORACLE_PROVENANCE_AUDIT_SQL } = require("../utils/db/queries/recovery");
 
