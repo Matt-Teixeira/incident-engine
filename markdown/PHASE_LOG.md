@@ -196,6 +196,17 @@ make data_acquisition's `isAccessFailure()` mark a working system offline).
   real-shaped event, mirror pin) land with the verbatim mirror sync once data_acquisition
   commits the entry.
 
+**Mirror sync (same day):** `connection_regex.js` copied verbatim from data_acquisition
+DEV_docker **`aba17f8`** (sha256 `ae01d140…a0ac9b`, pinned in `test/classify.test.js`).
+29 entries, 22 categories: `slow_pull` at index 1, right after `hanging_exec`
+(`connection_error` false, `error_type` `connection`, `successful_acquisition` true).
+Producer facts: the text is in `note.message` (WARN has no `err_msg`), `func` is constant
+per wrapper, `tag` is always `DETAILS`, the system is in `note.system_id`, and the message
+holds only configuration numbers, so it is one fingerprint per (wrapper, script) and one
+incident per system. `slow_pull` action text added. Tests 263/263 (+9). The real event
+runs through flatten → assess → state: `slow_pull` stays open after a later success,
+`rsync_partial` still auto-closes, and `slow_pull` closes `stale` after 7 quiet days.
+
 ## Follow-Up Tasks (owner)
 
 - Backfill of stored `unknown` / `host_key_new` rows: **declined** (owner, relayed

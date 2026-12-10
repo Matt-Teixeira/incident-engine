@@ -67,8 +67,8 @@ const EVENT_TYPE = Object.freeze({ WARN: "WARN", ERROR: "ERROR" });
  *
  * @typedef {Object} Dossier
  * @property {string} category
- *   The incident's classifier category (`incidents.category`) — one of the 21
- *   `connection_regex.js` categories (Phase 7; `hanging_exec` is one of them now), an
+ *   The incident's classifier category (`incidents.category`) — one of the 22
+ *   `connection_regex.js` categories (Phase 7; `hanging_exec` and `slow_pull` are among them now), an
  *   engine category, the caller-set `unknown`, or a stored RETIRED one (`host_key_new`).
  *   THE RULES KEY OFF THIS, NEVER off `error_type`: `error_type` is '' on 253 of
  *   504 live incidents (every `unknown` plus every oracle-corroborated row), so a

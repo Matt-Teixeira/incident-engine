@@ -111,8 +111,8 @@ test("no match / no text → unknown (literal values pinned)", () => {
 // the data_acquisition tree, so the bytes are pinned by hash: an accidental
 // local edit fails here, and a deliberate re-sync updates this pin together
 // with the source commit it came from (recorded in markdown/PHASE_LOG.md).
-// Source: data_acquisition DEV_docker d8dc0ad (Phase 7 re-sync).
-const MIRROR_SHA256 = "a651f7655317fd5f98e89cacf551df8401a8ac9f21cf79d242c90688ad93e2d7";
+// Source: data_acquisition DEV_docker aba17f8 (slow_pull, Phase 7 follow-up).
+const MIRROR_SHA256 = "ae01d1401b0dc3d410d97a63849dc1e732d1b12b1051191173ba571d0a03ac9b";
 
 test("mirror is byte-identical to the pinned data_acquisition source", () => {
   const crypto = require("node:crypto");
@@ -122,8 +122,8 @@ test("mirror is byte-identical to the pinned data_acquisition source", () => {
   assert.strictEqual(crypto.createHash("sha256").update(bytes).digest("hex"), MIRROR_SHA256);
 });
 
-test("copied table is intact: 28 ordered entries, none with /g flags", () => {
-  assert.strictEqual(connection_regexes.length, 28);
+test("copied table is intact: 29 ordered entries, none with /g flags", () => {
+  assert.strictEqual(connection_regexes.length, 29);
   for (const entry of connection_regexes) {
     assert.strictEqual(entry.re.global, false, `${entry.error_category} must not use /g`);
     assert.ok(entry.error_category, "every entry carries an error_category");

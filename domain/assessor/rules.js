@@ -55,7 +55,7 @@
 // severity NOWHERE in this file — it appears only in reasons and confidence.
 //
 // ============================================================================
-// COVERAGE: all categories resolve (21 production + 9 engine + 1 caller-set)
+// COVERAGE: all categories resolve (22 production + 9 engine + 1 caller-set)
 // ============================================================================
 // R0 provenance gate (rounds 1+2)              → 'oracle': assess as `unknown`, quiet;
 //                                                 missing/invalid: medium @0.2, LOUD, never info
@@ -63,7 +63,7 @@
 //    + RETIRED categories (Phase 7: host_key_new) → assessed as unknown, reason names the retirement
 // R2 hanging_exec      — RETIRED special case (Phase 7): now a production entry, resolves via R6
 // R3 not in the taxonomy                       → documented default (medium, low confidence)
-// R4 successful_acquisition:true (4 cats)      → data acquired: info, or low if a human is flagged
+// R4 successful_acquisition:true (5 cats)      → data acquired: info, or low if a human is flagged
 //                                                 or the type is 'connection' (a DEGRADED success —
 //                                                 slow_pull, Phase 7 follow-up)
 // R4b secondary_symptom:true    (1 engine cat) → low: a diagnostic beside the system's own
@@ -242,6 +242,8 @@ const ACTIONS = Object.freeze({
   no_new_data: "No action — nothing new to process; the normal state between acquisitions.",
   counter_reset_reread: "No action — the producer detected the rotation and re-read the whole file.",
   [HANGING_EXEC]: "Investigate the hung command on this host; confirm the exec timeout is appropriate.",
+  slow_pull:
+    "Check this host's link speed and the pull's file volume before it starts timing out — the data was acquired, but the pull used most of its time limit.",
   // caller-set
   [UNKNOWN]: "Add an engine_regexes.js pattern (or a producer-evidence verdict) for this message, then re-assess.",
 });

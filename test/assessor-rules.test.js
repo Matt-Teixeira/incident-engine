@@ -73,18 +73,18 @@ test("assessor: shape and universal invariants", async (t) => {
     }
   });
 
-  await t.test("the layered taxonomy: 21 production + 9 engine, zero slug collisions", () => {
+  await t.test("the layered taxonomy: 22 production + 9 engine, zero slug collisions", () => {
     // Pins the counts the docs state, so a taxonomy change forces the docs to
     // be revisited instead of drifting silently (the '19 categories' lesson).
     const prod = new Set(connection_regexes.map((r) => r.error_category));
     const eng = new Set(engine_regexes.map((r) => r.error_category));
-    assert.equal(prod.size, 21, "production mirror category count changed — re-sync the docs");
+    assert.equal(prod.size, 22, "production mirror category count changed — re-sync the docs");
     assert.equal(eng.size, 9, "engine layer category count changed — update the docs + this pin");
     for (const slug of eng) {
       assert.ok(!prod.has(slug), `engine slug '${slug}' collides with the production vocabulary`);
     }
-    assert.equal(Object.keys(TAXONOMY).length, 30);
-    assert.equal(ALL_CATEGORIES.length, 31);
+    assert.equal(Object.keys(TAXONOMY).length, 31);
+    assert.equal(ALL_CATEGORIES.length, 32);
     // Caller-set and table categories must never overlap (hanging_exec moved
     // from one to the other in Phase 7; it must not be in both).
     for (const c of CALLER_SET) assert.ok(!(c in TAXONOMY), `${c} is caller-set AND in the taxonomy`);
@@ -265,8 +265,13 @@ test("assessor: successful_acquisition outranks manual_intervention", async (t) 
   });
 
   await t.test("data-acquired categories without a human flag → info", async () => {
+    // slow_pull (successful_acquisition + connection) is the DEGRADED-success
+    // exception → low; covered by its own test below.
     const benign = Object.keys(TAXONOMY).filter(
-      (c) => TAXONOMY[c].successful_acquisition && !TAXONOMY[c].manual_intervention
+      (c) =>
+        TAXONOMY[c].successful_acquisition &&
+        !TAXONOMY[c].manual_intervention &&
+        TAXONOMY[c].error_type !== "connection"
     );
     assert.deepEqual(benign.sort(), ["file_missing_partial", "mirror_file_skipped", "rsync_partial"]);
     for (const category of benign) {
@@ -765,6 +770,120 @@ test("assessor: degraded success (successful_acquisition AND connection) — R4 
       eval_time: "2026-12-10T10:10:00Z",
     });
     assert.deepEqual(res, { state: STATE.RESOLVED, resolved_reason: RESOLVED_REASON.AUTO_RECOVERY });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// slow_pull end to end — the REAL-SHAPED event (data_acquisition aba17f8,
+// slowPullShape() through the real logger; relayed by server-orchestrator-25).
+// ---------------------------------------------------------------------------
+test("slow_pull: real event → classify → fingerprint/entity → assess low → stale-only close", async (t) => {
+  const { flattenRun } = require("../jobs/materialize/flatten");
+  const { successClosesIncident } = require("../domain/assessor/rules");
+  const { nextState, STATE, RESOLVED_REASON } = require("../domain/state");
+
+  const EVENT = {
+    run_id: "4f1c2b9e-0d3a-4c55-9a1e-7b2f3c4d5e6f",
+    dt: "2026-12-10T15:39:40.435Z",
+    type: "WARN",
+    func: "exec_hhm_data_grab",
+    tag: "DETAILS",
+    note: {
+      job_id: "8d2e6a41-3f7b-4c1a-9e55-2b7c0d9f1a34",
+      system_id: "SME21855",
+      slow_pull: true,
+      message: "SLOW PULL (over 75% of limit, inner `timeout 240` in ge_ct_22_1.sh)",
+      elapsed_s: 187.4,
+      limit_s: 240,
+      pct: 78,
+      warn_pct: 75,
+      timeout_limit: "inner `timeout 240` in ge_ct_22_1.sh",
+    },
+  };
+  const flat = (event, run_id = EVENT.run_id) =>
+    flattenRun({ run_id, app_name: "data_acquisition", warn_error_logs: [event] }).rows[0];
+
+  await t.test("the degraded-success shape is exactly slow_pull", () => {
+    const degraded = Object.keys(TAXONOMY).filter(
+      (c) => TAXONOMY[c].successful_acquisition && TAXONOMY[c].error_type === "connection"
+    );
+    assert.deepEqual(degraded, ["slow_pull"]);
+    assert.equal(TAXONOMY.slow_pull.manual_intervention, false);
+  });
+
+  await t.test("materialize: slow_pull, per-system entity, fp_version 1", () => {
+    const r = flat(EVENT);
+    assert.equal(r.error_category, "slow_pull");
+    assert.equal(r.entity, "SME21855");
+    assert.equal(r.fp_version, 1);
+  });
+
+  await t.test("repeats share a fingerprint; other systems split by entity, not fingerprint", () => {
+    const base = flat(EVENT);
+    const repeat = flat(
+      {
+        ...EVENT,
+        dt: "2026-12-11T09:02:11.001Z",
+        note: { ...EVENT.note, job_id: "00000000-0000-4000-8000-000000000001", elapsed_s: 230.9, pct: 96 },
+      },
+      "00000000-0000-4000-8000-000000000002"
+    );
+    assert.equal(repeat.fingerprint, base.fingerprint, "per-run numbers live in note fields, not the text");
+    const other = flat({ ...EVENT, note: { ...EVENT.note, system_id: "SME15218" } });
+    assert.equal(other.fingerprint, base.fingerprint);
+    assert.equal(other.entity, "SME15218");
+  });
+
+  await t.test("assess: low on both types, at any blast radius, with its own action", async () => {
+    for (const type of ["WARN", "ERROR"]) {
+      for (const entity_count of [1, BLAST_RADIUS_ENTITIES, 59]) {
+        const res = await assess(dossier({ category: "slow_pull", type, entity_count }));
+        assert.equal(res.severity, SEVERITY.LOW, `${type}/${entity_count}`);
+        assert.ok(res.recommendedAction.includes("time limit"));
+      }
+    }
+  });
+
+  await t.test("lifecycle: slow_pull stays OPEN after a later success; rsync_partial still auto-closes", () => {
+    const facts = (category) => ({
+      state: STATE.OPEN,
+      src_app: "data_acquisition",
+      last_seen: EVENT.dt,
+      // the same run's own oracle row (or the next pull) — a later success
+      last_success: "2026-12-10T15:40:05.000Z",
+      success_closes: successClosesIncident({ category, category_source: "classifier" }),
+      eval_time: "2026-12-10T15:45:00.000Z",
+    });
+    assert.equal(nextState(facts("slow_pull")), null, "slow_pull must not close on a success");
+    assert.deepEqual(nextState(facts("rsync_partial")), {
+      state: STATE.RESOLVED,
+      resolved_reason: RESOLVED_REASON.AUTO_RECOVERY,
+    });
+  });
+
+  await t.test("lifecycle: slow_pull closes as stale after 7 quiet days", () => {
+    const res = nextState({
+      state: STATE.OPEN,
+      src_app: "data_acquisition",
+      last_seen: EVENT.dt,
+      last_success: "2026-12-18T00:00:00.000Z",
+      success_closes: successClosesIncident({ category: "slow_pull", category_source: "classifier" }),
+      eval_time: "2026-12-18T00:00:00.000Z",
+    });
+    assert.deepEqual(res, { state: STATE.RESOLVED, resolved_reason: RESOLVED_REASON.STALE });
+  });
+
+  await t.test("an oracle-sourced slow_pull is not evidence: assessed unknown, ordinary close", async () => {
+    const res = await assess(dossier({ category: "slow_pull", category_source: "oracle", type: "WARN" }));
+    assert.equal(res.category, "unknown");
+    assert.equal(successClosesIncident({ category: "slow_pull", category_source: "oracle" }), true);
+  });
+
+  await t.test("the producer flags keep the system online (connection_error false)", () => {
+    const { connection_regexes, isAccessFailure } = require("../utils/classify/connection_regex");
+    const entry = connection_regexes.find((e) => e.error_category === "slow_pull");
+    assert.equal(entry.connection_error, false);
+    assert.equal(isAccessFailure(entry), false);
   });
 });
 

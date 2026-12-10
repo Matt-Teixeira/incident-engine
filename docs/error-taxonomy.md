@@ -9,7 +9,7 @@ the pipeline already computes onto `stats.acquisition_history.error_category` an
 > **Source of truth:** `data_acquisition`'s `util/tools/connection_regex.js` on its
 > **DEV_docker** branch (`~/apps/data_acquisition`). The mirror is synced from there,
 > byte-identical (not from the `/opt` release copy, which lags until the owner releases
-> data_acquisition). Last sync: **Phase 7, DEV_docker `d8dc0ad`** (sha256 pinned in
+> data_acquisition). Last sync: **Phase 7 follow-up, DEV_docker `aba17f8`** (slow_pull; previously `d8dc0ad`) (sha256 pinned in
 > `test/classify.test.js`). The orchestrator's closeout byte-compares the two dev trees.
 
 ## How the classifier is used
@@ -52,8 +52,9 @@ Each entry carries: `error_type` (connection | key | credentials | file), `error
 **The vocabulary is TWO LAYERS since Phase 6:**
 
 1. **The production mirror** (`utils/classify/connection_regex.js`, verbatim from
-   `data_acquisition`) — **21 distinct `error_category` values** in 28 entries (Phase 7
-   re-sync: +`hanging_exec`, +`host_key_unknown`, −`host_key_new`; it was 20 from Phase 4,
+   `data_acquisition`) — **22 distinct `error_category` values** in 29 entries (Phase 7
+   re-sync: +`hanging_exec`, +`host_key_unknown`, −`host_key_new`; follow-up `aba17f8`:
+   +`slow_pull`; it was 20 from Phase 4,
    which corrected an uncounted "19"). Never edited; always consulted first.
 2. **The engine layer** (`utils/classify/engine_regexes.js`, engine-owned, Phase 6) —
    **9 categories**, consulted ONLY when the production table returns no match, so it can
@@ -75,6 +76,7 @@ silently.
 | error_category | error_type | signal (abbrev) | flags |
 | --- | --- | --- | --- |
 | `hanging_exec` | connection | `^TIMED OUT \((exit 124|SIGKILL), ` (app-written exec-timeout prefix; index 0 so it beats the stale lftp error a timed-out run leaves behind) | |
+| `slow_pull` | connection | `^SLOW PULL \(over N% of limit, ` (app-written WARN, `note.message`; the pull FINISHED but used >= 75% of its time limit; index 1; `connection_error` false so the system stays online) | successful_acquisition → **low**, stale-only close |
 | `connection_timeout` | connection | "Connection timed out"; "Connection to <ip> port <p> timed out"; curl (28) timed out / failed to connect after N ms | |
 | `max_retries` | connection | "error: max-retries exceeded" | |
 | `session_timeout` | connection | "Timeout, server <ip> not responding" | |
