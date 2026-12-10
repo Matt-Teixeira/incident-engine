@@ -23,8 +23,14 @@ This app closes that gap. It reads the shared error stream, collapses it into
 incidents when the underlying system recovers. It **owns** a new `incidents` schema and
 writes only there.
 
-Nothing is built yet beyond this governance scaffold. Work proceeds one small,
-reviewable **phase** at a time — see `markdown/FLOW.md`.
+**Status:** built and running in production on cron (Phases 0–7). The pipeline is
+`node index.js run` = `materialize` (scan `warn_error_logs` → fingerprint + classify →
+`incidents.error_events`) then `assess`, which runs aggregate (→ `incidents.incidents`, one
+row per `(fingerprint, entity)`) → deterministic rules (severity) → the lifecycle state
+machine (open / recurring / resolved via `auto_recovery` or `stale`). Current phase
+status lives in `markdown/PROMPTS.md`; the history and the reasons behind it are in
+`markdown/PHASE_LOG.md`. Work proceeds one small, reviewable **phase** at a time — see
+`markdown/FLOW.md`.
 
 ## The single most important fact
 
@@ -133,5 +139,5 @@ Phase-based and prompt-driven, identical in spirit to ops-dashboard:
 - `prompts/prompt_X_*.txt` — the structured prompt for each phase
 - `notes/` — review handoffs and findings
 
-Next planned work is **Phase 1 — App skeleton + schema + role provisioning**
-(`prompts/prompt_1_app_skeleton_provision.txt`).
+For what's next, check the open decisions ("Not decided") and the phase table in
+`markdown/PROMPTS.md`, not this file.
