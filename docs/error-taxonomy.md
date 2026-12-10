@@ -156,6 +156,10 @@ pattern or verdict exists.
     `permission_denied_partial` is the only category carrying BOTH flags, and "data was
     acquired" must win over "a human is needed" for SEVERITY (nothing was lost) while the
     human still drives the recommended action.
+  - `successful_acquisition: true` AND `error_type: connection` (a *degraded success*, e.g.
+    `slow_pull`) → **low**, not info: the early warning before a timeout. Its incidents close by
+    staleness only (a later success is not evidence it stopped). Owner decision (a), 2026-12-10;
+    the file-typed partial categories are unchanged.
   - `secondary_symptom: true` (engine-only flag; today only `tunnel_not_found`) → **low** on
     both types, no blast-radius escalation. The message only fires beside the same system's
     own failing-acquisition incident, which carries the severity; rating both high counted one

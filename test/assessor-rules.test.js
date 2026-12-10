@@ -714,3 +714,57 @@ test("assessor: R4b secondary_symptom → low (Phase 7 follow-up, tunnel_not_fou
     assert.equal(res.severity, SEVERITY.MEDIUM);
   });
 });
+
+test("assessor: degraded success (successful_acquisition AND connection) — R4 low + no recovery close", async (t) => {
+  const { successClosesIncident } = require("../domain/assessor/rules");
+  const { nextState, STATE, RESOLVED_REASON } = require("../domain/state");
+  const degraded = Object.keys(TAXONOMY).filter(
+    (c) => TAXONOMY[c].successful_acquisition && TAXONOMY[c].error_type === "connection"
+  );
+  const partials = Object.keys(TAXONOMY).filter(
+    (c) => TAXONOMY[c].successful_acquisition && TAXONOMY[c].error_type !== "connection"
+  );
+
+  await t.test("the partial-success file categories are unchanged (option (b) not chosen)", async () => {
+    assert.ok(partials.includes("rsync_partial"));
+    for (const category of partials) {
+      assert.equal(successClosesIncident({ category, category_source: "classifier" }), true, category);
+      const res = await assess(dossier({ category, type: "WARN" }));
+      assert.notEqual(res.reasons[0].includes("degraded transport"), true, category);
+    }
+  });
+
+  await t.test("every degraded-success category → low on both types, at any blast radius", async () => {
+    for (const category of degraded) {
+      for (const type of ["WARN", "ERROR"]) {
+        for (const entity_count of [1, BLAST_RADIUS_ENTITIES]) {
+          const res = await assess(dossier({ category, type, entity_count }));
+          assert.equal(res.severity, SEVERITY.LOW, `${category}/${type}/${entity_count}`);
+        }
+      }
+      assert.equal(successClosesIncident({ category, category_source: "classifier" }), false, category);
+      // R0 direction: an oracle-sourced copy is not evidence → ordinary close
+      assert.equal(successClosesIncident({ category, category_source: "oracle" }), true, category);
+    }
+  });
+
+  await t.test("non-evidence rows keep the ordinary close", () => {
+    for (const row of [{}, { category: "unknown", category_source: "classifier" }, { category: "host_key_new", category_source: "classifier" }]) {
+      assert.equal(successClosesIncident(row), true, JSON.stringify(row));
+    }
+  });
+
+  await t.test("rsync_partial with a later success on the same system still auto-closes (job wiring shape)", () => {
+    const row = { category: "rsync_partial", category_source: "classifier" };
+    const res = nextState({
+      state: STATE.OPEN,
+      src_app: "data_acquisition",
+      last_seen: "2026-12-10T10:00:00Z",
+      last_success: "2026-12-10T10:05:00Z",
+      success_closes: successClosesIncident(row),
+      eval_time: "2026-12-10T10:10:00Z",
+    });
+    assert.deepEqual(res, { state: STATE.RESOLVED, resolved_reason: RESOLVED_REASON.AUTO_RECOVERY });
+  });
+});
+

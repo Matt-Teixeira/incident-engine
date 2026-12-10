@@ -38,6 +38,7 @@ const {
 } = require("../../utils/db/queries/recovery");
 const { SNAPSHOT_SQL } = require("../../utils/db/queries/materialize");
 const { nextState, STATE, RESOLVED_REASON } = require("../../domain/state");
+const { successClosesIncident } = require("../../domain/assessor/rules");
 const [addLogEvent, , , , , startTimer, endTimer] = require("../../utils/logger/log");
 const {
   type: { W },
@@ -77,6 +78,9 @@ const applyState = async (run_log) => {
         // data_acquisition — the gate lives in the pure function.
         src_app: row.src_app,
         last_success: lastSuccessByEntity.get(row.entity) ?? null,
+        // degraded success (slow_pull): a later success is not recovery —
+        // derived from the taxonomy, see domain/state.js.
+        success_closes: successClosesIncident(row),
         eval_time: now_snapshot,
       });
       if (!res) continue;

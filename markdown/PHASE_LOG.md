@@ -169,6 +169,33 @@ tunnel lookup explains why auto-reset did not clear it.
 - Tests: 231/231 (+5: flag scope, low at every blast radius and type, classifier → assess
   end to end, oracle still rejected by R0).
 
+## Follow-up: degraded success / `slow_pull` groundwork (2026-12-10, `RULES_VERSION` 5)
+
+data_acquisition is adding a slow-pull WARN (a pull that succeeds but uses >= 75% of its
+time limit; SME21855 / SME15218 timed out under `ge_ct_22_1`'s `timeout 240` on
+12-08..12-09). The production entry is expected as `slow_pull`, `successful_acquisition`
+true, `error_type` `connection`, `connection_error` false (connection_error true would
+make data_acquisition's `isAccessFailure()` mark a working system offline).
+
+- **R4:** `successful_acquisition` AND `error_type` `connection` → **low** (was: info via
+  R4). Derived from the taxonomy, no slug list. Every existing successful_acquisition
+  entry is `file`, so nothing current moves.
+- **Lifecycle, owner decision (a):** such incidents skip the `auto_recovery` close and
+  resolve `stale` only. The event itself is a success, so the next success (or the same
+  run's own oracle row) would otherwise close it at once. Live evidence of that pattern
+  on the partial categories: `rsync_partial` 21 auto-resolved vs 2 open,
+  `file_missing_partial` 5 vs 0. Option (b), applying this to all partial-success
+  categories, was **not chosen**: they keep closing as today.
+  - `domain/state.js`: new fact `success_closes` (only an explicit `false` disables the
+    recovery close).
+  - `rules.js` `successClosesIncident(row)` derives it; an oracle-sourced or retired
+    category keeps the ordinary close (R0 direction).
+  - `jobs/assess/state.js` passes it; `SELECT_STATE_FACTS_SQL` now reads `category`,
+    `category_source`.
+- Tests 254/254 (+11). The `slow_pull`-specific assertions (exact category, action text,
+  real-shaped event, mirror pin) land with the verbatim mirror sync once data_acquisition
+  commits the entry.
+
 ## Follow-Up Tasks (owner)
 
 - Backfill of stored `unknown` / `host_key_new` rows: **declined** (owner, relayed

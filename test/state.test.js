@@ -288,3 +288,48 @@ test("state: purity and determinism", async (t) => {
     assert.deepEqual(nextState(undefined), { state: STATE.OPEN });
   });
 });
+
+test("state: success_closes === false — a degraded success closes by staleness only (Phase 7 follow-up)", async (t) => {
+  await t.test("a later success does NOT close it (open/recurring/acknowledged)", () => {
+    for (const state of [STATE.OPEN, STATE.RECURRING, STATE.ACKNOWLEDGED]) {
+      assert.equal(nextState(facts({ state, success_closes: false, last_success: minutes(1) })), null, state);
+    }
+  });
+
+  await t.test("the same facts with success_closes true / absent still auto-close (rsync_partial today)", () => {
+    for (const over of [{ success_closes: true }, {}]) {
+      assert.deepEqual(nextState(facts({ ...over, last_success: minutes(1) })), {
+        state: STATE.RESOLVED,
+        resolved_reason: RESOLVED_REASON.AUTO_RECOVERY,
+      });
+    }
+  });
+
+  await t.test("only an explicit false disables recovery (null/undefined/0 keep it)", () => {
+    for (const v of [null, undefined, 0, ""]) {
+      assert.equal(
+        nextState(facts({ success_closes: v, last_success: minutes(1) }))?.resolved_reason,
+        RESOLVED_REASON.AUTO_RECOVERY,
+        String(v)
+      );
+    }
+  });
+
+  await t.test("it still closes as stale after the quiet window, even with a later success", () => {
+    const res = nextState(
+      facts({ success_closes: false, last_success: days(STALE_AFTER_DAYS + 1), eval_time: days(STALE_AFTER_DAYS + 1) })
+    );
+    assert.deepEqual(res, { state: STATE.RESOLVED, resolved_reason: RESOLVED_REASON.STALE });
+  });
+
+  await t.test("re-open and initialization are unaffected", () => {
+    assert.deepEqual(
+      nextState(facts({ state: STATE.RESOLVED, success_closes: false, resolved_last_seen: minutes(-5) })),
+      { state: STATE.RECURRING }
+    );
+    assert.deepEqual(nextState(facts({ state: null, success_closes: false, last_success: minutes(1) })), {
+      state: STATE.OPEN,
+    });
+  });
+});
+

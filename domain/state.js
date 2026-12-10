@@ -24,6 +24,7 @@
 //                       │ resolved_last_seen missing               │ recurring (unverifiable close must not mask — fail visible)
 //                       │ otherwise                                │ (none)
 //   NULL / open /       │ recovery: last_success > last_seen       │ resolved, 'auto_recovery'
+//                       │   (skipped when success_closes === false)│
 //   recurring /         │ stale: eval_time - last_seen > 7 days    │ resolved, 'stale'
 //   acknowledged        │ NULL only: otherwise                     │ open (backlog/new-row init)
 //                       │ open/recurring/acknowledged otherwise    │ (none)
@@ -46,6 +47,15 @@
 //   open"); the engine never SETS acknowledged or suppressed.
 // - Ordinary recurrence while open/recurring changes nothing here — the
 //   aggregate already advances occurrence_count/last_seen.
+// - success_closes === false (Phase 7 follow-up, owner decision (a),
+//   2026-12-10): for a DEGRADED SUCCESS (slow_pull: successful_acquisition AND
+//   error_type 'connection' — the job derives the flag via
+//   domain/assessor/rules.js successClosesIncident) the event IS a successful
+//   acquisition, so a later success is not evidence the problem went away —
+//   recovery is "a pull that is not slow", which the oracle cannot see. Such
+//   incidents skip the recovery close and resolve by staleness only. The
+//   partial-success file categories (rsync_partial etc.) are deliberately
+//   NOT included — option (b), not chosen.
 "use strict";
 
 // The lifecycle vocabulary written to incidents.incidents.state (VARCHAR(16)).
@@ -120,6 +130,9 @@ const toMs = (v) => {
  * @param {(Date|string|null)} facts.last_success   producer-clock: the entity's newest successful
  *   acquisition (max COALESCE(capture_datetime, inserted_at) from the oracle); null when the
  *   oracle has never recorded this entity (or it is '__global__')
+ * @param {boolean} [facts.success_closes]       false ⇒ the recovery close is skipped (a degraded
+ *   success — see the transition-table note). Only an explicit false disables it; absent keeps
+ *   the pre-follow-up behaviour.
  * @param {(Date|string)} facts.eval_time           the batch's evaluation instant, supplied by the job
  *   (a post-snapshot DB clock_timestamp() — the ONE clock reading, taken once per run)
  * @returns {({state: string, resolved_reason?: string}|null)} the transition to
@@ -169,7 +182,7 @@ const nextState = (facts) => {
     // ORACLE_SCOPED_APPS above). Out-of-scope incidents fall through to
     // staleness — never to a cross-producer close.
     const oracleScoped = ORACLE_SCOPED_APPS.includes(f.src_app);
-    const lastSuccess = oracleScoped ? toMs(f.last_success) : null;
+    const lastSuccess = oracleScoped && f.success_closes !== false ? toMs(f.last_success) : null;
     if (lastSuccess !== null && lastSuccess > lastSeen) {
       return { state: STATE.RESOLVED, resolved_reason: RESOLVED_REASON.AUTO_RECOVERY };
     }

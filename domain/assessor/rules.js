@@ -64,6 +64,8 @@
 // R2 hanging_exec      — RETIRED special case (Phase 7): now a production entry, resolves via R6
 // R3 not in the taxonomy                       → documented default (medium, low confidence)
 // R4 successful_acquisition:true (4 cats)      → data acquired: info, or low if a human is flagged
+//                                                 or the type is 'connection' (a DEGRADED success —
+//                                                 slow_pull, Phase 7 follow-up)
 // R4b secondary_symptom:true    (1 engine cat) → low: a diagnostic beside the system's own
 //                                                 transport incident (Phase 7 follow-up: tunnel_not_found)
 // R5 manual_intervention:true   (5 cats)       → high (WARN only lowers confidence)
@@ -123,7 +125,10 @@ const { SEVERITY, EVENT_TYPE } = require("./contract");
 // production entry (R2).
 // v4 (Phase 7 follow-up): R4b secondary_symptom → low (tunnel_not_found was
 // high via R5).
-const RULES_VERSION = 4;
+// v5 (Phase 7 follow-up, owner 2026-12-10): R4 degraded success
+// (successful_acquisition AND error_type 'connection', i.e. slow_pull) → low,
+// not info; its incidents close by staleness only (successClosesIncident).
+const RULES_VERSION = 5;
 
 // Blast-radius escalation threshold: distinct entities sharing one fingerprint.
 //
@@ -280,6 +285,30 @@ const result = (severity, category, confidence, reasons, recommendedAction) => {
 };
 
 const actionFor = (category) => ACTIONS[category] || GENERIC_ACTION;
+
+// A DEGRADED SUCCESS: the data was acquired, but over a transport that is
+// failing slowly (slow_pull: the pull used >= 75% of its time limit). Derived
+// from the taxonomy's own fields (rule 2), never a slug list. Every other
+// successful_acquisition entry is error_type 'file' (partial pulls).
+const isDegradedSuccess = (entry) =>
+  Boolean(entry) && entry.successful_acquisition && entry.error_type === "connection";
+
+/**
+ * Does a later successful acquisition close this incident? (domain/state.js
+ * `success_closes` fact.) False ONLY for a classifier-sourced degraded success:
+ * its own event IS a success, so recovery means "a pull that is not slow",
+ * which the oracle cannot see — it closes by staleness instead (owner decision
+ * (a), 2026-12-10). An oracle-sourced or retired category is not evidence (the
+ * R0 direction), so it keeps the ordinary close.
+ *
+ * @param {{category?: string, category_source?: string}} row
+ * @returns {boolean}
+ */
+const successClosesIncident = (row = {}) => {
+  if (row.category_source !== "classifier") return true;
+  if (RETIRED[row.category]) return true;
+  return !isDegradedSuccess(TAXONOMY[row.category]);
+};
 
 /**
  * Deterministically assess one incident.
@@ -463,6 +492,21 @@ const assess = async (dossier) => {
   // ---- R4: data WAS acquired (successful_acquisition) ----------------------
   // Runs BEFORE the manual-intervention rule — see the precedence note in the
   // header. The pipeline lost nothing, so this can never be `high`.
+  // A DEGRADED success (connection-typed, e.g. slow_pull) is LOW, not info:
+  // nothing was lost yet, but it is the early warning before a timeout.
+  if (isDegradedSuccess(entry)) {
+    return result(
+      SEVERITY.LOW,
+      category,
+      0.8,
+      [
+        "data was acquired — but over a degraded transport (taxonomy: successful_acquisition with error_type=connection)",
+        "early warning: the same link is on course to fail (e.g. a pull near its time limit times out next)",
+        "closes by staleness only — a later success is not evidence this stopped",
+      ],
+      actionFor(category)
+    );
+  }
   if (entry.successful_acquisition) {
     return entry.manual_intervention
       ? result(
@@ -723,6 +767,7 @@ module.exports = {
   assess,
   RULES_VERSION,
   BLAST_RADIUS_ENTITIES,
+  successClosesIncident,
   // exported for tests: lets the suite enumerate the REAL taxonomy and assert
   // every category resolves, instead of re-listing categories a test could get
   // wrong the same way the prompt did.

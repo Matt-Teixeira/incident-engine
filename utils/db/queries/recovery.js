@@ -89,7 +89,11 @@ SELECT id, entity, state, last_seen, resolved_last_seen,
        -- the incident's producer (structurally single-element) — the recovery
        -- SCOPE key (review, HIGH): the oracle is data_acquisition's self-record,
        -- so its successes are only admissible for data_acquisition incidents.
-       apps[1] AS src_app
+       apps[1] AS src_app,
+       -- the recovery-close gate (Phase 7 follow-up): a classifier-sourced
+       -- degraded-success category (slow_pull) closes by staleness only —
+       -- derived in JS by rules.js successClosesIncident(), never in SQL.
+       category, category_source
 FROM incidents.incidents`;
 
 // Appended to pgp.helpers.update() built from the state ColumnSets — the
