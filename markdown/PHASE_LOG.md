@@ -9,7 +9,7 @@ Durable memory of what's been done and why. Newest entry at the top. Add an entr
 
 Date: 2026-12-09
 
-Status: **Released** — `f4edb61` at 2026-12-10 15:46:12Z, together with data_acquisition `aba17f8`. Verified by the orchestrator: the release classifier is byte-identical to data_acquisition's, and the 16:02 run wrote 620 incidents at `assessor_version` 5. Implemented on `DEV` and unit-validated 2026-12-09; the follow-ups below landed 2026-12-10. Codex round 1 done: 3 findings fixed on `DEV` (not yet released), 1 producer-side and open; see `notes/review_results_phase_7.md`.
+Status: **Released** — `f4edb61` at 2026-12-10 15:46:12Z, together with data_acquisition `aba17f8`. Verified by the orchestrator: the release classifier is byte-identical to data_acquisition's, and the 16:02 run wrote 620 incidents at `assessor_version` 5. Implemented on `DEV` and unit-validated 2026-12-09; the follow-ups below landed 2026-12-10. Codex round 1 done: 3 findings fixed and released as `c2a64a5` (2026-12-11, `main` fast-forwarded to it); 1 fixed upstream in data_acquisition `a18d574`; see `notes/review_results_phase_7.md`.
 
 Prompt: `prompts/prompt_7_classifier_resync_wider_text.txt` (brief from server-orchestrator-25, coordinated with data-acquisition-b9)
 
@@ -20,8 +20,9 @@ Review Artifacts:
 - Codex handoff: `notes/codex_handoff_phase_7.md`
 - Review results: `notes/review_results_phase_7.md` (round 1, 2026-12-10). 4 findings: 3 fixed on
   `DEV` (aggregate keeps the newest recognized category; dry run re-classifies every row and
-  orders by microseconds). 1 is producer-side: `slow_pull` is also emitted on the failure path.
-  data_acquisition will emit it on the success path only; nothing to change here. **The aggregate fix is not released.**
+  orders by microseconds). 1 is producer-side: `slow_pull` was also emitted on the failure path. It was fixed
+  upstream in data_acquisition `a18d574` (success path only), released 2026-12-10 21:02:41Z;
+  nothing to change here. Released with `c2a64a5` (2026-12-11); `main` fast-forwarded to `c2a64a5`.
 
 ## Goals
 

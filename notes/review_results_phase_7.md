@@ -32,12 +32,17 @@ Fix (no schema change):
     events in an always-rolled-back transaction: 6 scenarios × full vs incremental,
     25/25 PASS, no synthetic rows left.
 
-## 2. Medium — `slow_pull` is also emitted from the failure path · PRODUCER-SIDE, DECIDED
+## 2. Medium — `slow_pull` is also emitted from the failure path · FIXED UPSTREAM (data_acquisition `a18d574`)
 
 > **Update 2026-12-10:** the orchestrator confirmed this at data_acquisition `e7b307f` and has
 > asked data_acquisition to take option 1: emit `slow_pull` only on the success path, with no
-> classifier or message change. **Nothing to change in incident-engine.** It stays open
-> until that data_acquisition change is released.
+> classifier or message change. **Nothing to change in incident-engine.**
+>
+> **Released 2026-12-10 21:02:41Z** as data_acquisition `a18d574` ("slow_pull: warn only on
+> a successful pull"; all five wrappers plus `util/slow_pull.js`). Verified: the release
+> `.env` has `RELEASE_SHA=a18d574`, and the mirror is still byte-identical (the commit did
+> not touch `connection_regex.js`). No real slow pull has fired since (the slowest used 13%
+> of its limit), so the success-only path is unit-tested upstream but not yet seen live.
 
 Confirmed at data_acquisition `aba17f8`: all five exec wrappers call `logSlowPull` from
 both the success path and the `catch` path when the command did not time out
